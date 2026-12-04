@@ -1,4 +1,4 @@
-// HOSAC aircraft worker — v1.2
+// HOSAC aircraft worker — v1.3 (origin-locked to HOSAC)
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
 //   /?lat=&lon=&dist=  or /aircraft?lat=&lon=&dist=   same, query-string form
@@ -339,8 +339,56 @@ function parseBbox(url) {
   return { s, n, w, e };
 }
 
+// ---- Origin lock ---------------------------------------------------------------------
+// Only HOSAC itself may use this worker. Browsers always send an Origin header on
+// cross-site requests and pages can't fake it, so other websites are refused.
+// (A script outside a browser can fake Origin; this stops casual reuse, not a determined attacker.)
+const ALLOWED_ORIGINS = new Set([
+  "https://andyfrog391.github.io"
+]);
+// Local testing: http://localhost:<any port>, http://127.0.0.1:<any port>, and index.html
+// opened straight from disk (browsers send Origin "null" for file:// pages).
+const ALLOW_LOCAL_TESTING = true;
+// Paths anyone may open directly in a browser tab (no Origin header), for checking the worker.
+const PUBLIC_PATHS = new Set(["/health"]);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  if (ALLOW_LOCAL_TESTING) {
+    if (origin === "null") return true;
+    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
+  }
+  return false;
+}
+
+function withCorsFor(response, origin) {
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.set("Vary", "Origin");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const origin = request.headers.get("Origin");
+
+    if (isAllowedOrigin(origin)) {
+      return withCorsFor(await handleRequest(request, env, ctx), origin);
+    }
+    if (!origin && PUBLIC_PATHS.has(url.pathname)) {
+      return handleRequest(request, env, ctx);
+    }
+    return new Response(JSON.stringify({ success: false, error: "Forbidden: this worker only serves HOSAC" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json", "Vary": "Origin" }
+    });
+  }
+};
+
+async function handleRequest(request, env, ctx) {
+  {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
@@ -354,7 +402,7 @@ export default {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.2",
+        version: "1.3",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         cooldowns: Object.fromEntries(
@@ -596,4 +644,4 @@ export default {
 
     return jsonResponse({ success: false, error: "Not Found" }, 404);
   }
-};
+}

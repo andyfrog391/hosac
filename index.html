@@ -1,205 +1,265 @@
 <!DOCTYPE html>
-<html>
-
+<html lang="en" data-theme="day">
 <head>
-
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-
-    <title>HOSAC</title>
-
-    <link rel="stylesheet" href="css/main.css?v=20261127">
-
-    <link
-        rel="stylesheet"
-        href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    />
-
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>HOSAC V2 — Situational Awareness Command</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="css/main.css" />
 </head>
+<body class="hosac-app">
 
-<body>
+  <!-- =====================================================================
+       PRIMARY OPERATIONAL DASHBOARD VIEW
+       ===================================================================== -->
+  <div id="view-dashboard" class="screen screen--active">
 
-    <header>
+    <!-- 1. TOP COMMAND HEADER -->
+    <header class="cmd-header">
+      <div class="cmd-header__brand">
+        <span class="brand-badge">HOSAC <small>V2</small></span>
+        <button type="button" class="location-pill" id="hdr-location" data-open-overlay="location">
+          📍 <span id="hdr-location-name">Locating...</span>
+        </button>
+      </div>
 
-        <div class="title">HOSAC</div>
+      <div class="cmd-header__clock">
+        <span id="hdr-clock" class="tabular">--:--:--</span>
+        <span id="hdr-date" class="muted">---</span>
+        <span id="hdr-op-status" class="status-pill status-pill--live">● NOMINAL</span>
+      </div>
 
-        <div class="status-bar">
-
-            <div id="display-mode-selector" class="mode-selector" role="group" aria-label="Display Mode Selector">
-                <button type="button" class="mode-btn" data-mode-pref="DAY" title="Force Day Layout">☀ DAY</button>
-                <button type="button" class="mode-btn" data-mode-pref="NIGHT" title="Force Night Layout">🌙 NIGHT</button>
-                <button type="button" class="mode-btn active" data-mode-pref="AUTO" title="Automatic Sunrise/Sunset Mode">⚙ AUTO</button>
-            </div>
-
-            <span id="gpsStatus">GPS: Waiting...</span>
-
-            <span id="clock">Time: --:--</span>
-
-            <span id="mode">Mode: DAY</span>
-
-            <span id="radius">Radius: --</span>
-
-            <span id="statusLevel" class="status-normal">
-                STATUS: NORMAL
-            </span>
-
-        </div>
-
+      <nav class="cmd-header__nav" aria-label="Primary Navigation">
+        <button type="button" class="nav-btn" id="btn-open-floods" data-open-overlay="floods">🌊 Floods</button>
+        <button type="button" class="nav-btn" id="btn-open-transport" data-open-overlay="transport">⚓ Maritime</button>
+        <button type="button" class="nav-btn" id="btn-open-trains" data-open-trains title="Live train map centred on your location (opens in its own window)">🚆 Trains</button>
+        <button type="button" class="nav-btn" id="btn-open-alerts" data-open-overlay="alerts">
+          🚨 Alerts <span id="nav-alert-count" class="nav-badge hidden">0</span>
+        </button>
+        <button type="button" class="nav-btn" id="btn-night-mode" aria-pressed="false">🌙 Night Sky</button>
+        <button type="button" class="nav-btn" id="btn-open-health" data-switch-screen="health">
+          🩺 Health <span id="nav-health-dot" class="health-dot health-dot--live" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="nav-btn" id="btn-open-location" data-open-overlay="location">📍 Location</button>
+        <button type="button" class="nav-btn" id="btn-open-settings" data-open-overlay="settings">⚙ Settings</button>
+      </nav>
     </header>
 
-    <div id="alert-banner" class="alert-banner">
-        ✅ HOSAC STATUS NORMAL - No Active Alerts
-    </div>
+    <!-- 2. UNIFIED OPERATIONAL ALERTS BAR -->
+    <section class="alerts-strip" id="unified-alerts-strip" aria-label="Unified Operational Alerts">
+      <button type="button" class="alert-slot" id="alert-slot-flood" data-alert-cat="flood" data-open-overlay="alerts">
+        <span class="alert-slot__icon">🌊</span>
+        <span class="alert-slot__label">Flood</span>
+        <span id="alert-summary-flood" class="alert-slot__val">Clear</span>
+      </button>
 
-    <main>
+      <button type="button" class="alert-slot" id="alert-slot-weather" data-alert-cat="weather" data-open-overlay="alerts">
+        <span class="alert-slot__icon">⛈</span>
+        <span class="alert-slot__label">Weather</span>
+        <span id="alert-summary-weather" class="alert-slot__val">No Warnings</span>
+      </button>
 
-        <!-- WEATHER / SKY INTELLIGENCE PANEL (LEFT) -->
+      <button type="button" class="alert-slot" id="alert-slot-aircraft" data-alert-cat="aircraft" data-open-overlay="alerts">
+        <span class="alert-slot__icon">🚨</span>
+        <span class="alert-slot__label">AC Emg</span>
+        <span id="alert-summary-aircraft" class="alert-slot__val">0 Active</span>
+      </button>
 
-        <div class="panel weather">
+      <button type="button" class="alert-slot" id="alert-slot-uav" data-alert-cat="uav" data-open-overlay="alerts">
+        <span class="alert-slot__icon">🛸</span>
+        <span class="alert-slot__label">UAV</span>
+        <span id="alert-summary-uav" class="alert-slot__val">0 Detected</span>
+      </button>
 
-            <h2 id="weather-title">Weather</h2>
+      <button type="button" class="alert-slot" id="alert-slot-local" data-alert-cat="local" data-open-overlay="alerts">
+        <span class="alert-slot__icon">⚠</span>
+        <span class="alert-slot__label">Local Ops</span>
+        <span id="alert-summary-local" class="alert-slot__val">Nominal</span>
+      </button>
+    </section>
 
-            <div id="weather-content">
-                Waiting for weather...
+    <!-- 3. DUAL-MAP OPERATIONAL STAGE -->
+    <main class="dual-stage" id="dual-stage">
+
+      <!-- LEFT STAGE: WEATHER INTELLIGENCE (DAY) / NIGHT SKY (NIGHT) -->
+      <section class="stage-pane stage-pane--left" id="stage-left" aria-label="Weather and Night Sky Intelligence">
+        <!-- Day Weather Mode -->
+        <div id="left-weather-pane" class="pane-mode pane-mode--active">
+          <div class="pane-toolbar">
+            <h2 class="pane-title">Weather Intelligence</h2>
+            <div class="pill-group" role="tablist" aria-label="Weather Layers">
+              <button type="button" class="pill-btn active" id="wx-layer-radar" data-wx-layer="radar">Radar</button>
+              <button type="button" class="pill-btn" id="wx-layer-rain24" data-wx-layer="rain24">Rain 24H</button>
+              <button type="button" class="pill-btn" id="wx-layer-windy" data-wx-layer="windy">Windy</button>
+              <button type="button" class="pill-btn" id="wx-layer-forecast" data-wx-layer="forecast">Forecast</button>
+              <button type="button" class="pill-btn" id="wx-layer-wind" data-wx-layer="wind">Wind</button>
+              <button type="button" class="pill-btn" id="wx-layer-temp" data-wx-layer="temp">Temp</button>
             </div>
-
-            <!-- NIGHT MODE: Tonight's Sky Summary -->
-            <div id="tonights-sky-panel" style="display: none;"></div>
-
-            <!-- DAY MODE: Weather Radar -->
-            <div id="rain-radar"></div>
-
-            <!-- NIGHT MODE: Relocated Aircraft Tracking Map Slot -->
-            <div id="night-aircraft-slot" style="display: none;"></div>
-
-            <!-- LOCAL ALERTS -->
-
-            <div id="local-alerts">
-
-                <h3>⚠️ Local Alerts</h3>
-
-                <div id="local-alert-content">
-
-                    ✅ No Active Local Alerts
-
-                </div>
-
-            </div>
-
+            <span id="wx-rain-intel-badge" class="intel-badge">Rain Intel: Ready</span>
+          </div>
+          <div id="weather-map-container" class="map-viewport">
+            <div id="weather-map" class="canvas-fill"></div>
+          </div>
         </div>
 
-        <!-- RIGHT PANEL: AIRCRAFT (DAY) / ASTRONOMICAL INTELLIGENCE (NIGHT) -->
-
-        <div class="panel aircraft" id="right-main-panel">
-
-            <div class="panel-header-row">
-                <h2 id="right-panel-title">Aircraft Tracking</h2>
-                <button
-                    type="button"
-                    id="gps-refresh-btn"
-                    title="Re-Centre Map"
-                    aria-label="Re-Centre Map"
-                >
-                    📍
-                </button>
+        <!-- Night Sky Mode (Swaps in cleanly on the left pane when Night Sky is active) -->
+        <div id="left-night-pane" class="pane-mode hidden">
+          <div class="pane-toolbar">
+            <h2 class="pane-title">Astronomical Intelligence</h2>
+            <div class="pill-group" role="tablist" aria-label="Night Sky Modes">
+              <button type="button" class="pill-btn active" id="astro-mode-sky" data-astro-mode="sky">Sky Chart</button>
+              <button type="button" class="pill-btn" id="astro-mode-globe" data-astro-mode="globe">Sat Track</button>
+              <button type="button" class="pill-btn" id="astro-mode-aurora" data-astro-mode="aurora">Aurora</button>
             </div>
-
-            <!-- DAY MODE: Aircraft Summary & Map (Relocated to Left Panel in Night Mode) -->
-            <div id="day-aircraft-slot">
-
-                <div id="aircraft-summary">
-
-                    <div class="aircraft-stat">
-                        Radius:
-                        <span id="aircraft-radius">
-                            50 miles
-                        </span>
-                    </div>
-
-                    <div class="aircraft-stat">
-                        <span class="stat-label-full">Military:</span><span class="stat-label-short">Mil:</span>
-                        <span id="military-count">0</span>
-                    </div>
-
-                    <div class="aircraft-stat">
-                        <span class="stat-label-full">Emergency:</span><span class="stat-label-short">Emg:</span>
-                        <span id="emergency-count">0</span>
-                    </div>
-
-                    <div class="aircraft-stat">
-                        <span class="stat-label-full">Civilian:</span><span class="stat-label-short">Civ:</span>
-                        <span id="civilian-count">0</span>
-                    </div>
-
-                </div>
-
-                <div id="aircraft-map"></div>
-
-            </div>
-
-            <!-- NIGHT MODE: GPS-Driven Astronomical Intelligence -->
-            <div id="astronomy-container" style="display: none;">
-                <div id="astronomy-meta">
-                    <span id="astro-coords">GPS: Awaiting lock...</span>
-                    <span id="astro-projection">Projection: Stereo • Live Sky</span>
-                </div>
-
-                <!-- Target Selector & Observation Brief Strip -->
-                <div id="astronomy-hud">
-                    <div id="astro-filter-bar">
-                        <button type="button" class="astro-filter-btn active" data-filter="all">All Visible</button>
-                        <button type="button" class="astro-filter-btn" data-filter="planet">Planets</button>
-                        <button type="button" class="astro-filter-btn" data-filter="constellation">Constellations</button>
-                        <button type="button" id="astro-reset-view-btn" title="Reset horizon view to South">🧭 Reset 180°</button>
-                    </div>
-
-                    <div id="astro-target-chips"></div>
-
-                    <div id="astro-brief">
-                        <div class="astro-brief-empty">
-                            Select a visible planet or constellation above to view observation guidance and intelligence cards.
-                        </div>
-                    </div>
-                </div>
-
-                <div id="starmap"></div>
-            </div>
-
+            <span id="astro-sky-readout" class="intel-badge">Night Ops</span>
+          </div>
+          <div id="astronomy-stage-container" class="map-viewport">
+            <div id="astronomy-canvas-host" class="canvas-fill"></div>
+          </div>
         </div>
+      </section>
 
-        <!-- INCIDENT LOG -->
-
-        <div class="panel watchlist">
-
-            <h2>Incident Log</h2>
-
-            <div id="incident-log">
-
-                <div class="incident-empty">
-                    No incidents recorded
-                </div>
-
-            </div>
-
+      <!-- RIGHT STAGE: AIRCRAFT INTELLIGENCE (PERSISTENT IN DAY & NIGHT) -->
+      <section class="stage-pane stage-pane--right" id="stage-right" aria-label="Aircraft Intelligence">
+        <div class="pane-toolbar">
+          <h2 class="pane-title">
+            Aircraft Intelligence <small id="ac-radius-label" class="muted">(65 mi)</small>
+          </h2>
+          <div class="pill-group" role="group" aria-label="Aircraft Filters">
+            <button type="button" class="pill-btn active" id="ac-filter-all" data-ac-filter="all">All</button>
+            <button type="button" class="pill-btn" id="ac-filter-mil" data-ac-filter="mil">Mil</button>
+            <button type="button" class="pill-btn" id="ac-filter-uav" data-ac-filter="uav">UAV</button>
+            <button type="button" class="pill-btn" id="ac-filter-emg" data-ac-filter="emg">Emg</button>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="pill-btn" id="btn-ac-follow" aria-pressed="false">🎯 Follow</button>
+            <button type="button" class="pill-btn" id="btn-ac-closest">📡 Closest</button>
+            <button type="button" class="pill-btn" id="btn-ac-board" data-open-overlay="flight-board">🛫 Board</button>
+            <button type="button" class="pill-btn" id="btn-ac-ukmil" title="Live map of all military aircraft over the UK">🎖 UK Mil</button>
+          </div>
         </div>
+        <div id="aircraft-map-container" class="map-viewport">
+          <div id="aircraft-map" class="canvas-fill"></div>
+        </div>
+      </section>
 
     </main>
 
-    <!-- SCRIPTS -->
+    <!-- 4. BOTTOM TELEMETRY CARD BANDS (TWO EQUAL COLUMNS) -->
+    <section class="telemetry-bands" id="telemetry-bands" aria-label="Operational Telemetry Cards">
 
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-    <script src="https://slowe.github.io/VirtualSky/stuquery.min.js"></script>
-    <script src="https://slowe.github.io/VirtualSky/virtualsky.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+      <!-- Left Cards: 4 Weather Metrics Only -->
+      <div class="card-grid card-grid--weather" id="weather-cards-grid">
+        <div class="stat-card">
+          <span class="stat-label">Temp</span>
+          <strong id="card-wx-temp" class="stat-val tabular">--°C</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Cloud Cover</span>
+          <strong id="card-wx-cloud" class="stat-val tabular">--%</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Sunrise / Sunset</span>
+          <strong id="card-wx-sun" class="stat-val tabular">--:-- / --:--</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Forecast</span>
+          <strong id="card-wx-forecast" class="stat-val stat-val--text">Awaiting feed...</strong>
+        </div>
+      </div>
 
-    <script src="js/astronomy.js?v=20261127"></script>
-    <script src="js/aircraft.js?v=20261127"></script>
-    <script src="js/location.js?v=20261127"></script>
-    <script src="js/weather.js?v=20261127"></script>
-    <script src="js/app.js?v=20261127"></script>
-    <script src="js/alerts.js?v=20261127"></script>
+      <!-- Right Cards: Aircraft Metrics -->
+      <div class="card-grid card-grid--aircraft" id="aircraft-cards-grid">
+        <div class="stat-card">
+          <span class="stat-label">Aircraft</span>
+          <strong id="card-ac-count" class="stat-val tabular">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Military</span>
+          <strong id="card-ac-mil" class="stat-val tabular">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">UAV</span>
+          <strong id="card-ac-uav" class="stat-val tabular">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Emergency Svcs</span>
+          <strong id="card-ac-emg" class="stat-val tabular">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Feed Source</span>
+          <strong id="card-ac-source" class="stat-val">ADS-B</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Last Refresh</span>
+          <strong id="card-ac-refresh" class="stat-val tabular">--:--:--</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Tracking</span>
+          <strong id="card-ac-status" class="stat-val">Standby</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Closest / Target</span>
+          <strong id="card-ac-closest" class="stat-val stat-val--text">None in range</strong>
+        </div>
+      </div>
 
+    </section>
+  </div>
+
+  <!-- =====================================================================
+       DEDICATED SYSTEM HEALTH SCREEN (SHOWN ONLY WHEN SELECTED)
+       ===================================================================== -->
+  <section id="view-health" class="screen hidden" aria-label="System Health Dashboard">
+    <header class="health-header">
+      <div class="health-header__left">
+        <button type="button" class="nav-btn nav-btn--accent" id="btn-health-back" data-switch-screen="dashboard">
+          ← Back to Dashboard
+        </button>
+        <div>
+          <h1 class="health-title">System Health &amp; Telemetry Feeds</h1>
+          <p class="health-subtitle muted">Live feed status, last successful update, data age, and connection diagnostics</p>
+        </div>
+      </div>
+
+      <div class="health-header__right">
+        <span id="health-summary-live" class="status-pill status-pill--live">✅ 0 Live</span>
+        <span id="health-summary-cached" class="status-pill status-pill--warn">⚠ 0 Cached</span>
+        <span id="health-summary-offline" class="status-pill status-pill--err">❌ 0 Offline</span>
+        <button type="button" class="nav-btn" id="btn-health-refresh-all">↻ Refresh All</button>
+      </div>
+    </header>
+
+    <div id="health-grid" class="health-grid" role="region" aria-label="Feed Health Cards">
+      <!-- Populated dynamically by v2-shell.js for:
+           GPS, Aircraft Feed, Weather Feed, RainViewer,
+           Open-Meteo, Met Office, Flood Feed, Cloudflare Worker -->
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       SECONDARY OVERLAY / DRAWER SHELL (Floods, Transport, Alerts, etc.)
+       ===================================================================== -->
+  <div id="overlay-backdrop" class="overlay-backdrop hidden" aria-hidden="true">
+    <div id="overlay-panel" class="overlay-panel" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
+      <div class="overlay-header">
+        <h2 id="overlay-title" class="overlay-title">Operational View</h2>
+        <button type="button" class="nav-btn" id="btn-close-overlay">✕ Close</button>
+      </div>
+      <div id="overlay-body" class="overlay-body">
+        <!-- Existing module panels mount or render here -->
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="js/v2-shell.js"></script>
+  <script src="js/location.js"></script>
+  <script src="js/weather.js"></script>
+  <script src="js/aircraft.js"></script>
+  <script src="js/alerts.js"></script>
+  <script src="js/astronomy.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/night-mode.js"></script>
 </body>
-
 </html>

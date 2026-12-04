@@ -1,1032 +1,837 @@
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
+/* =========================================================================
+   HOSAC V2 — Responsive Command Layout (Tablet Landscape + Large Monitors)
+   ========================================================================= */
+
+:root {
+  --bg-canvas: #09101d;
+  --bg-surface: #0f192c;
+  --bg-elevated: #16233d;
+  --bg-card: #121e34;
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.3);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --accent-primary: #38bdf8;
+  --accent-secondary: #34d399;
+  --accent-night: #f87171;
+
+  --state-live: #22c55e;
+  --state-cached: #f59e0b;
+  --state-offline: #ef4444;
+
+  --gap: clamp(6px, 0.7vw, 14px);
+  --radius: 10px;
+  --radius-sm: 7px;
+  --tap-min: 36px;
 }
 
+[data-theme="night"] {
+  --bg-canvas: #050811;
+  --bg-surface: #090f1e;
+  --bg-elevated: #0f172c;
+  --bg-card: #0c1324;
+  --border-subtle: rgba(248, 113, 113, 0.16);
+  --border-strong: rgba(248, 113, 113, 0.34);
+  --text-primary: #e2e8f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-primary: #f87171;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
 body {
-    background: #0f1115;
-    color: white;
-    font-family: Arial, sans-serif;
-    height: 100vh;
-    height: 100dvh;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
+  height: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.3;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
 }
 
-header,
-.alert-banner {
-    flex: none;
+.hidden {
+  display: none !important;
 }
 
-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: #111827;
-    padding: 15px;
-    border-bottom: 2px solid #333;
+.muted {
+  color: var(--text-muted);
 }
 
-.title {
-    font-size: 32px;
-    font-weight: bold;
-    color: #4da6ff;
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
-.status-bar {
-    display: flex;
-    gap: 16px;
-    align-items: center;
+.canvas-fill {
+  width: 100%;
+  height: 100%;
+}
+
+/* =========================================================================
+   PRIMARY DASHBOARD SCREEN (#view-dashboard)
+   ========================================================================= */
+
+#view-dashboard.screen--active {
+  display: grid;
+  height: 100dvh;
+  width: 100%;
+  padding: var(--gap);
+  gap: var(--gap);
+  grid-template-rows: auto auto minmax(240px, 1fr) auto;
+  overflow: hidden;
+}
+
+/* 1. Top Command Header */
+.cmd-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  min-height: 44px;
+  flex-wrap: nowrap;
+}
+
+.cmd-header__brand,
+.cmd-header__clock,
+.cmd-header__nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.brand-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--accent-primary);
+  font-weight: 800;
+  font-size: clamp(0.82rem, 1vw, 0.98rem);
+  letter-spacing: 0.04em;
+}
+
+.brand-badge small {
+  font-size: 0.68rem;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.location-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--tap-min);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: clamp(0.75rem, 0.9vw, 0.86rem);
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-header__clock {
+  font-size: clamp(0.78rem, 0.95vw, 0.9rem);
+  white-space: nowrap;
+}
+
+#hdr-clock {
+  font-weight: 700;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.status-pill--live {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.status-pill--warn {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+
+.status-pill--err {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+/* Active aircraft emergency: the header pill pulses so it is seen from across the room. */
+.status-pill.hosac-pill-flash {
+  animation: hosac-pill-flash 1.2s ease-in-out infinite;
+}
+
+@keyframes hosac-pill-flash {
+  0%, 100% { background: rgba(239, 68, 68, 0.16); color: #f87171; box-shadow: none; }
+  50% { background: #dc2626; color: #ffffff; box-shadow: 0 0 12px #ef4444; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pill.hosac-pill-flash { animation: none; background: #dc2626; color: #ffffff; }
+}
+
+.nav-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--tap-min);
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: clamp(0.73rem, 0.85vw, 0.85rem);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.nav-btn:hover,
+.nav-btn:focus-visible {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+
+.nav-btn.is-active,
+.nav-btn[aria-pressed="true"] {
+  border-color: var(--accent-primary);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent-primary);
+}
+
+.nav-btn--accent {
+  border-color: var(--accent-primary);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent-primary);
+}
+
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--state-offline);
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.health-dot--live { background: var(--state-live); }
+.health-dot--warn { background: var(--state-cached); }
+.health-dot--err { background: var(--state-offline); }
+
+/* 2. Unified Operational Alerts Strip */
+.alerts-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--gap);
+}
+
+.alert-slot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.alert-slot:hover {
+  border-color: var(--border-strong);
+}
+
+.alert-slot--warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.alert-slot--alert {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.alert-slot__label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.alert-slot__val {
+  margin-left: auto;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 3. Dual-Map Operational Stage */
+.dual-stage {
+  display: grid;
+  /* Day mode: weather 1/3, aircraft 2/3 (night mode overrides below) */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--gap);
+  min-height: 0;
+  height: 100%;
+}
+
+.stage-pane,
+.pane-mode {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.pane-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 9px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.pane-title {
+  font-size: clamp(0.78rem, 0.92vw, 0.92rem);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.pill-group,
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.pill-btn {
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pill-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.pill-btn.active,
+.pill-btn[aria-pressed="true"] {
+  background: var(--accent-primary);
+  color: #06101d;
+  border-color: transparent;
+}
+
+.intel-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.map-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: #060b14;
+}
+
+#left-night-pane .map-viewport,
+#astronomy-stage-container,
+#astronomy-canvas-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Day Mode Aircraft Map Styling */
+#aircraft-map .leaflet-tile-pane,
+#aircraft-map-container .leaflet-tile-pane {
+  filter: brightness(1.06) contrast(1.04) saturate(1.08);
+  transition: filter 0.2s ease;
+}
+
+/* Night Mode Aircraft Map Styling */
+[data-theme="night"] #aircraft-map .leaflet-tile-pane,
+[data-theme="night"] #aircraft-map-container .leaflet-tile-pane,
+body.night-mode #aircraft-map .leaflet-tile-pane,
+body.night-mode #aircraft-map-container .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(0.68) contrast(1.15) saturate(0.8);
+  transition: filter 0.2s ease;
+}
+
+[data-theme="night"] #aircraft-map .leaflet-marker-pane,
+[data-theme="night"] #aircraft-map .leaflet-overlay-pane,
+[data-theme="night"] #aircraft-map .leaflet-control-container,
+[data-theme="night"] #aircraft-map-container .leaflet-marker-pane,
+[data-theme="night"] #aircraft-map-container .leaflet-overlay-pane,
+[data-theme="night"] #aircraft-map-container .leaflet-control-container,
+body.night-mode #aircraft-map .leaflet-marker-pane,
+body.night-mode #aircraft-map .leaflet-overlay-pane,
+body.night-mode #aircraft-map .leaflet-control-container {
+  filter: none;
+}
+
+[data-theme="night"] #aircraft-map .leaflet-marker-pane img,
+[data-theme="night"] #aircraft-map .leaflet-marker-pane svg,
+[data-theme="night"] #aircraft-map-container .leaflet-marker-pane img,
+[data-theme="night"] #aircraft-map-container .leaflet-marker-pane svg,
+body.night-mode #aircraft-map .leaflet-marker-pane img,
+body.night-mode #aircraft-map .leaflet-marker-pane svg {
+  filter: drop-shadow(0 0 5px rgba(186, 230, 253, 0.55));
+}
+
+/* 4. Bottom Telemetry Card Bands */
+.telemetry-bands {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--gap);
+  flex-shrink: 0;
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.card-grid--weather {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 5px 8px;
+  min-height: 46px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.stat-label {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-val {
+  margin-top: 2px;
+  font-size: clamp(0.8rem, 0.98vw, 0.96rem);
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-val--text {
+  font-size: clamp(0.74rem, 0.85vw, 0.84rem);
+  font-weight: 600;
+}
+
+/* =========================================================================
+   DEDICATED ON-DEMAND SYSTEM HEALTH SCREEN (#view-health)
+   ========================================================================= */
+
+#view-health:not(.hidden) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+  padding: clamp(10px, 1.4vw, 20px);
+  gap: 12px;
+  overflow-y: auto;
+  background: var(--bg-canvas);
+}
+
+.health-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+
+.health-header__left,
+.health-header__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.health-title {
+  font-size: clamp(1rem, 1.3vw, 1.25rem);
+  font-weight: 700;
+}
+
+.health-subtitle {
+  font-size: 0.78rem;
+}
+
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.health-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+
+.health-card--live { border-left: 4px solid var(--state-live); }
+.health-card--cached { border-left: 4px solid var(--state-cached); }
+.health-card--offline { border-left: 4px solid var(--state-offline); }
+
+.health-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.health-card__name {
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.health-card__meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  font-size: 0.78rem;
+}
+
+.health-card__meta dt {
+  color: var(--text-muted);
+}
+
+.health-card__meta dd {
+  font-weight: 600;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.health-card__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* =========================================================================
+   OVERLAY / MODAL SHELL
+   ========================================================================= */
+
+.overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(3, 7, 15, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.overlay-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(980px, 94vw);
+  max-height: 88dvh;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.overlay-panel.overlay-panel--map {
+  width: min(1400px, 96vw);
+  height: 90dvh;
+  max-height: 90dvh;
+}
+
+.overlay-panel--map .overlay-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.overlay-panel--map .overlay-body > .v2-maritime {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.overlay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.overlay-title {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.overlay-body {
+  padding: 14px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+/* =========================================================================
+   LARGE MONITORS (>= 1600px) & PORTRAIT FALLBACK (<= 900px)
+   ========================================================================= */
+
+@media (min-width: 1600px) {
+  :root {
+    --gap: 14px;
+    --tap-min: 40px;
+  }
+
+  .stat-card {
+    padding: 8px 12px;
+    min-height: 54px;
+  }
+}
+
+@media (max-width: 900px) {
+  html,
+  body {
+    overflow-y: auto;
+  }
+
+  #view-dashboard.screen--active {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    grid-template-rows: auto auto auto auto;
+  }
+
+  .cmd-header {
     flex-wrap: wrap;
-}
+  }
 
-/* Day / Night / Auto Selector */
-.mode-selector {
-    display: inline-flex;
-    border: 1px solid #374151;
-    border-radius: 6px;
-    overflow: hidden;
-    background: #0b0f17;
-}
-
-.mode-btn {
-    background: transparent;
-    color: #cbd5e1;
-    border: 0;
-    padding: 5px 9px;
-    font-size: 12px;
-    font-weight: bold;
-    cursor: pointer;
-}
-
-.mode-btn + .mode-btn {
-    border-left: 1px solid #374151;
-}
-
-.mode-btn.active,
-.mode-btn:hover {
-    background: #1d4ed8;
-    color: #ffffff;
-}
-
-body.night-mode .mode-selector {
-    border-color: #5a1a1a;
-    background: #120707;
-}
-
-body.night-mode .mode-btn {
-    color: #fca5a5;
-}
-
-body.night-mode .mode-btn + .mode-btn {
-    border-left-color: #5a1a1a;
-}
-
-body.night-mode .mode-btn.active,
-body.night-mode .mode-btn:hover {
-    background: #7f1d1d;
-    color: #ffffff;
-}
-
-.alert-banner {
-    background: #1d4ed8;
-    padding: 10px;
-    text-align: center;
-}
-
-main {
-    display: grid;
-    grid-template-columns: 35% 65%;
-    grid-template-rows: minmax(0, 1fr) minmax(100px, 16vh);
-    gap: 10px;
-    padding: 10px;
-    flex: 1;
-    min-height: 0;
-}
-
-.panel {
-    background: #1a1d24;
-    border: 1px solid #333;
-    border-radius: 10px;
-    padding: 10px;
-    min-height: 0;
-    min-width: 0;
-    overflow: hidden;
-}
-
-.weather {
-    grid-column: 1;
-    grid-row: 1;
-    padding: 8px 10px;
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-}
-
-.aircraft {
-    grid-column: 2;
-    grid-row: 1;
-    display: flex;
-    flex-direction: column;
-    padding: 8px 10px;
-}
-
-.panel-header-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 6px;
-}
-
-.panel-header-row h2 {
-    margin-bottom: 0;
-}
-
-.watchlist {
-    grid-column: 1 / span 2;
-    grid-row: 2;
-    overflow-y: auto;
-}
-
-.panel h2 {
-    color: #4da6ff;
-    margin-bottom: 6px;
-}
-
-.status-normal {
-    color: #22c55e;
-    font-weight: bold;
-}
-
-.status-advisory {
-    color: #eab308;
-    font-weight: bold;
-}
-
-.status-warning {
-    color: #f97316;
-    font-weight: bold;
-}
-
-.status-critical {
-    color: #ef4444;
-    font-weight: bold;
-}
-
-#day-aircraft-slot {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-}
-
-#aircraft-summary {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 6px;
+  .cmd-header__nav {
     flex-wrap: wrap;
-}
-
-.aircraft-stat {
-    background: #111827;
-    padding: 5px 9px;
-    border-radius: 6px;
-    border: 1px solid #333;
-    font-size: 13px;
-    line-height: 1.2;
-    white-space: nowrap;
-}
-
-.stat-label-short {
-    display: none;
-}
-
-#aircraft-map {
-    flex: 1;
     width: 100%;
-    min-height: 140px;
-    border-radius: 8px;
-    overflow: hidden;
-}
+  }
 
-body.night-mode .title,
-body.night-mode h2 {
-    color: #ff4d4d;
-}
+  .alerts-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
-body.night-mode .alert-banner {
-    background: #4a0000;
-}
-
-body.night-mode .panel {
-    border-color: #5a1a1a;
-}
-
-body.night-mode .weather {
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 12.5px;
-}
-
-body.night-mode #night-aircraft-slot {
-    border-top: 1px solid #5a1a1a;
-    border-bottom: 1px solid #5a1a1a;
-    padding: 4px 0;
-}
-
-body.night-mode #night-aircraft-slot #aircraft-summary {
-    gap: 4px;
-    margin-bottom: 4px;
-}
-
-body.night-mode #night-aircraft-slot .aircraft-stat {
-    padding: 2px 6px;
-    font-size: 11px;
-    white-space: nowrap;
-}
-
-body.night-mode #night-aircraft-slot #gps-refresh-btn {
-    padding: 4px 7px;
-    font-size: 11px;
-}
-
-body.night-mode #night-aircraft-slot #aircraft-map {
-    height: clamp(95px, 15vh, 150px);
-    min-height: 85px;
-    flex: none;
-}
-
-body.night-mode #aircraft-map {
-    border: 1px solid #5a1a1a;
-}
-
-body.night-mode #aircraft-map .leaflet-tile-pane {
-    filter: brightness(0.45) saturate(0.35);
-}
-
-body.night-mode .aircraft-stat {
-    border-color: #ff4d4d;
-}
-
-#gps-refresh-btn {
-    background: #1d4ed8;
-    color: #ffffff;
-    border: 1px solid #3b82f6;
-    border-radius: 6px;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 14px;
-    line-height: 1;
-    cursor: pointer;
-    flex: none;
-}
-
-#gps-refresh-btn:hover {
-    background: #2563eb;
-}
-
-body.night-mode #gps-refresh-btn {
-    background: #7f1d1d;
-    border-color: #991b1b;
-}
-
-/* Weather Intelligence Hero + Compact Two-Column Readout */
-
-#weather-content {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 2px 10px;
-    margin-bottom: 6px;
-    font-size: 13px;
-}
-
-.weather-intel-hero {
-    grid-column: 1 / -1;
-    border-radius: 7px;
-    padding: 5px 8px;
-    margin-bottom: 2px;
-}
-
-.weather-intel-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 6px;
-}
-
-.weather-intel-headline {
-    font-size: 14px;
-    font-weight: 800;
-    letter-spacing: 0.03em;
-    line-height: 1.15;
-}
-
-.rain-intel-badge {
-    display: inline-block;
-    padding: 1px 7px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-}
-
-.weather-intel-detail {
-    font-size: 12px;
-    color: #e5e7eb;
-    margin-top: 1px;
-    line-height: 1.2;
-}
-
-.weather-grid-item {
-    margin: 0;
-    line-height: 1.18;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.weather-ref {
-    color: #cbd5e1;
-    font-size: 12px;
-}
-
-.weather-alert-row {
-    grid-column: 1 / -1;
-    margin: 1px 0 0;
-    padding: 2px 7px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.04);
-    line-height: 1.18;
-    font-size: 12.5px;
-}
-
-.weather-alert-row.is-active {
-    background: rgba(234, 179, 8, 0.14);
-    border-left: 3px solid #eab308;
-    color: #fde047;
-}
-
-.weather-divider {
-    grid-column: 1 / -1;
-    border: 0;
-    border-top: 1px solid #333;
-    margin: 2px 0;
-}
-
-.weather-night-astro {
-    grid-column: 1 / -1;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.weather-night-astro p {
-    margin: 0;
-    line-height: 1.15;
-}
-
-/* Tonight's Sky Summary Panel (Night Mode) */
-#tonights-sky-panel {
-    background: #120707;
-    border: 1px solid #5a1a1a;
-    border-radius: 7px;
-    padding: 6px 8px;
-    margin: 3px 0;
-}
-
-.tonights-sky-title {
-    font-size: 12px;
-    font-weight: bold;
-    color: #ff6b6b;
-    margin-bottom: 4px;
-    letter-spacing: 0.03em;
-}
-
-.tonights-sky-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 3px 10px;
-}
-
-.tonights-sky-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 6px;
-    font-size: 11.5px;
-    color: #fecaca;
-}
-
-.tonights-sky-item strong {
-    color: #ffffff;
-    text-align: right;
-}
-
-#rain-radar {
-    width: 100%;
-    height: clamp(155px, 27vh, 380px);
-    flex: none;
-    border-radius: 8px;
-    overflow: hidden;
-    border: 1px solid #333;
-    margin-bottom: 8px;
-}
-
-#local-alerts {
-    margin-top: auto;
-    padding-top: 2px;
-}
-
-#local-alerts h3 {
-    font-size: 13px;
-    margin: 0 0 2px;
-}
-
-#local-alert-content {
-    font-size: 12px;
-    line-height: 1.2;
-}
-
-/* Night Mode Astronomical Intelligence Panel */
-#astronomy-container {
-    flex: 1 1 0;
-    flex-direction: column;
-    min-height: 0;
-    width: 100%;
-}
-
-#astronomy-meta {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: #111827;
-    border: 1px solid #5a1a1a;
-    border-radius: 6px;
-    padding: 4px 10px;
-    margin-bottom: 6px;
-    font-size: 12px;
-    color: #fca5a5;
-    order: 0;
-    flex: none;
-}
-
-/* Target Selector & Observation Brief HUD */
-#astronomy-hud {
-    background: #111827;
-    border: 1px solid #5a1a1a;
-    border-radius: 8px;
-    padding: 5px 8px;
-    margin-bottom: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    order: 2;
-    flex: none;
-}
-
-#astro-filter-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-}
-
-.astro-filter-btn,
-#astro-reset-view-btn {
-    background: #1a1d24;
-    color: #fca5a5;
-    border: 1px solid #5a1a1a;
-    border-radius: 5px;
-    padding: 5px 10px;
-    font-size: 12px;
-    cursor: pointer;
-}
-
-.astro-filter-btn.active,
-.astro-filter-btn:hover,
-#astro-reset-view-btn:hover {
-    background: #7f1d1d;
-    color: #ffffff;
-}
-
-#astro-target-chips {
-    display: flex;
-    gap: 6px;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: thin;
-}
-
-.astro-target-chip {
-    background: #1a1d24;
-    color: #fecaca;
-    border: 1px solid #451a1a;
-    border-radius: 6px;
-    padding: 6px 10px;
-    font-size: 12px;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    white-space: nowrap;
-}
-
-.astro-target-chip.selected {
-    background: #7f1d1d;
-    border-color: #ff4d4d;
-    color: #ffffff;
-    font-weight: bold;
-}
-
-.astro-target-chip.is-low {
-    opacity: 0.72;
-}
-
-.astro-chip-meta {
-    font-size: 11px;
-    opacity: 0.85;
-}
-
-#astro-brief {
-    background: #0b0e14;
-    border: 1px solid #3f1515;
-    border-radius: 6px;
-    padding: 6px 8px;
-    font-size: 12px;
-    line-height: 1.4;
-    min-height: 56px;
-    max-height: 96px;
-    overflow-y: auto;
-}
-
-.astro-intel-card {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    color: #f3f4f6;
-}
-
-.astro-card-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    color: #ff6b6b;
-}
-
-.astro-card-img {
-    width: 100%;
-    max-height: 130px;
-    object-fit: cover;
-    border-radius: 6px;
-    border: 1px solid #5a1a1a;
-    background: #05070a;
-}
-
-.astro-img-fallback {
-    font-size: 11px;
-    color: #fca5a5;
-    background: #170a0a;
-    border: 1px dashed #5a1a1a;
-    border-radius: 6px;
-    padding: 6px 8px;
-}
-
-.astro-card-rows {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    font-size: 11.5px;
-    line-height: 1.35;
-}
-
-.astro-brief-empty {
-    color: #9ca3af;
-    font-style: italic;
-}
-
-#starmap {
-    flex: 1 1 0;
-    width: 100%;
-    min-height: 160px;
-    border-radius: 10px;
-    overflow: hidden;
-    border: 1px solid #5a1a1a;
-    background: #05070a;
-    order: 1;
-    margin-bottom: 6px;
-}
-
-/* Rotating Globe Landing Screen */
-#night-globe-landing {
-    flex: 1;
-    min-height: 0;
-    display: none;
-    flex-direction: column;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    background: radial-gradient(circle at center, #200707 0%, #07080c 78%);
-    border: 1px solid #5a1a1a;
-    border-radius: 10px;
-    padding: 12px 16px;
-    text-align: center;
-}
-
-.night-globe-header {
-    font-size: 20px;
-    font-weight: bold;
-    color: #ff6b6b;
-    letter-spacing: 0.03em;
-}
-
-#night-globe-canvas {
-    border-radius: 50%;
-    cursor: grab;
-    touch-action: none;
-    box-shadow: 0 0 28px rgba(255, 65, 65, 0.16);
-}
-
-#night-globe-canvas:active {
-    cursor: grabbing;
-}
-
-.night-globe-meta {
-    font-size: 12px;
-    color: #fecaca;
-}
-
-.night-globe-enter-btn {
-    background: #7f1d1d;
-    color: #ffffff;
-    border: 1px solid #ff4d4d;
-    border-radius: 8px;
-    padding: 10px 20px;
-    font-size: 14px;
-    font-weight: bold;
-    cursor: pointer;
-}
-
-.night-globe-enter-btn:hover {
-    background: #991b1b;
-}
-
-/* Incident Log Layout */
-.incident-panels {
-    display: grid;
-    grid-template-columns: 30% 70%;
-    gap: 12px;
-    margin-top: 10px;
-}
-
-.incident-column {
-    background: #111827;
-    border: 1px solid #333;
-    border-radius: 8px;
-    padding: 10px;
-    overflow-y: auto;
-    max-height: 100%;
-}
-
-.incident-column h3 {
-    margin-top: 0;
-    margin-bottom: 10px;
-    color: #4da6ff;
-}
-
-.incident-card {
-    margin-bottom: 10px;
-    padding: 8px;
-    border: 1px solid #333;
-    border-radius: 6px;
-    background: rgba(255,255,255,0.03);
-}
-
-.incident-title {
-    font-weight: bold;
-    margin-bottom: 5px;
-}
-
-.incident-empty {
-    color: #999;
-    font-style: italic;
-}
-
-/* Alert Banner States */
-
-.alert-info {
-    background: #1d4ed8;
-    color: white;
-}
-
-.alert-yellow {
-    background: #eab308;
-    color: black;
-}
-
-.alert-amber {
-    background: #f97316;
-    color: white;
-}
-
-.alert-red {
-    background: #dc2626;
-    color: white;
-}
-
-.alert-flood {
-    background: #0ea5e9;
-    color: white;
-}
-
-.alert-emergency {
-    background: #7f1d1d;
-    color: white;
-    font-weight: bold;
-}
-
-/* Samsung Galaxy Tab / Tablet Landscape: tighten spacing so everything fits */
-
-@media screen and (max-width: 1400px) {
-
-    header {
-        padding: 8px 12px;
-    }
-
-    .title {
-        font-size: 24px;
-    }
-
-    .status-bar {
-        gap: 10px;
-        font-size: 13px;
-    }
-
-    .alert-banner {
-        padding: 6px;
-        font-size: 14px;
-    }
-
-    main {
-        gap: 8px;
-        padding: 8px;
-    }
-
-    .panel {
-        padding: 8px;
-        font-size: 14px;
-    }
-
-    .panel h2 {
-        font-size: 18px;
-        margin-bottom: 5px;
-    }
-
-    .weather {
-        padding: 6px 8px;
-    }
-
-    #weather-content {
-        font-size: 12px;
-        gap: 2px 8px;
-        margin-bottom: 4px;
-    }
-
-    .weather-intel-hero {
-        padding: 4px 7px;
-    }
-
-    .weather-intel-headline {
-        font-size: 13px;
-    }
-
-    .weather-intel-detail,
-    .weather-ref {
-        font-size: 11px;
-    }
-
-    #rain-radar {
-        height: clamp(140px, 25vh, 320px);
-        margin-bottom: 6px;
-    }
-
-    #aircraft-summary {
-        gap: 6px;
-        margin-bottom: 6px;
-    }
-
-    .aircraft-stat {
-        padding: 4px 7px;
-        font-size: 12px;
-    }
-
-    .stat-label-full {
-        display: none;
-    }
-
-    .stat-label-short {
-        display: inline;
-    }
-
-    #incident-log {
-        max-height: none;
-        overflow-y: auto;
-    }
-
-}
-
-/* ------------------------------------------------------------------
-   Night mode layout: star map on top (fills the panel), controls below
-   ------------------------------------------------------------------ */
-
-body.night-mode #day-aircraft-slot,
-body.night-mode #rain-radar {
-    display: none;
-}
-
-/* ------------------------------------------------------------------
-   Night mode v2: big star map, info card on top of it, tidy left panel
-   ------------------------------------------------------------------ */
-
-body.night-mode #right-panel-title {
-    display: none;
-}
-
-body.night-mode .aircraft {
-    padding: 8px;
-}
-
-#starmap-stage {
-    order: 1;
-    flex: 1 1 0;
-    min-height: 0;
-    position: relative;
-    margin-bottom: 6px;
-    border: 1px solid #5a1a1a;
-    border-radius: 10px;
-    overflow: hidden;
-    background: #05070a;
-}
-
-/* VirtualSky forces position:relative on its container, so !important */
-#starmap-stage #starmap {
-    position: absolute !important;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: auto;
-    min-height: 0;
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-    flex: none;
-}
-
-/* Observation info card floats over the map, only when an item is selected */
-#starmap-stage #astro-brief {
-    display: none;
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    z-index: 5;
-    width: min(38%, 320px);
-    min-height: 0;
-    max-height: calc(100% - 16px);
-    overflow-y: auto;
-    background: rgba(11, 14, 20, 0.94);
-}
-
-#starmap-stage #astro-brief.has-target {
-    display: block;
-}
-
-.astro-brief-close {
-    background: #7f1d1d;
-    color: #fff;
-    border: 0;
-    border-radius: 4px;
-    padding: 2px 7px;
-    margin-left: 6px;
-    cursor: pointer;
-    font-size: 12px;
-}
-
-/* --- Bottom row: slim, active incidents only --- */
-
-body.night-mode main {
-    grid-template-columns: 30% 70%;
-    grid-template-rows: minmax(0, 1fr) auto;
-}
-
-body.night-mode .watchlist {
-    padding: 6px 10px;
-    max-height: 15vh;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-}
-
-body.night-mode .watchlist h2 {
-    font-size: 15px;
-    margin: 0;
-    white-space: nowrap;
-}
-
-body.night-mode #incident-log {
-    flex: 1;
-    min-width: 0;
-}
-
-body.night-mode .incident-panels {
+  .dual-stage,
+  .telemetry-bands {
     grid-template-columns: 1fr;
-    margin-top: 0;
+  }
+
+  .map-viewport {
+    min-height: 300px;
+  }
+}
+#astro-stellarium-host.is-expanded {
+  position: fixed !important;
+  inset: var(--gap, 8px) !important;
+  z-index: 1500 !important;
+  width: auto !important;
+  height: auto !important;
+  border-radius: var(--radius, 10px);
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.35));
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75);
+}
+/* Evening / Night Sky 60/40 stage split */
+[data-theme="night"] .dual-stage,
+body.night-mode .dual-stage {
+  grid-template-columns: 1.5fr 1fr;
 }
 
-body.night-mode .incident-column:nth-child(2) {
-    display: none;
+@media (max-width: 900px) {
+  [data-theme="night"] .dual-stage,
+  body.night-mode .dual-stage {
+    grid-template-columns: 1fr;
+  }
 }
 
-body.night-mode .incident-column {
-    padding: 6px 10px;
-    max-height: 13vh;
+/* =========================================================================
+   COMPATIBILITY ADDITIONS (aircraft.js / v2-shell.js)
+   ========================================================================= */
+
+/* [hidden] must win over the display rules above (night-mode pane swap, screen switching) */
+.pane-mode[hidden],
+.screen[hidden] {
+  display: none !important;
 }
 
-body.night-mode .incident-column h3 {
-    display: inline-block;
-    margin: 0 12px 0 0;
-    font-size: 14px;
+/* aircraft.js marks active buttons with .is-active as well as .active / aria-pressed */
+.pill-btn.is-active {
+  background: var(--accent-primary);
+  color: #06101d;
+  border-color: transparent;
 }
 
-body.night-mode .incident-empty {
-    display: inline-block;
+.pill-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
-/* --- Left panel: everything fits without scrolling --- */
-
-body.night-mode .weather h2 {
-    font-size: 15px;
-    margin-bottom: 0;
+/* Overlay content rendered by v2-shell.js */
+.v2-overlay-section {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 0.86rem;
+  color: var(--text-secondary);
 }
 
-body.night-mode #weather-content {
-    margin-bottom: 0;
-    gap: 2px 10px;
-    font-size: 12px;
+.v2-overlay-section h3 {
+  margin-bottom: 8px;
+  font-size: 0.95rem;
+  color: var(--text-primary);
 }
 
-body.night-mode .weather-intel-hero {
-    padding: 4px 7px;
-    margin-bottom: 1px;
+.v2-overlay-section p {
+  margin-bottom: 6px;
 }
 
-body.night-mode .weather-intel-headline {
-    font-size: 12.5px;
+.v2-overlay-actions {
+  margin-top: 10px;
 }
 
-body.night-mode .weather-intel-detail {
-    font-size: 11px;
-    margin-top: 1px;
+.v2-diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
 }
 
-body.night-mode .weather-ref {
-    font-size: 11px;
+.v2-diag-table th,
+.v2-diag-table td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-body.night-mode .weather-divider {
-    border-top-color: #5a1a1a;
-    margin: 1px 0;
+.ac-incident-item.is-selected {
+  outline: 2px solid var(--accent-primary);
 }
 
-/* Moon block: 2x2 facts beside a small picture */
-body.night-mode .weather-night-astro > div {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 1px 10px;
-    flex: 1;
+/* Settings > Compact cards / stale badges */
+body.v2-compact-cards .stat-card {
+  min-height: 36px;
+  padding: 3px 7px;
 }
 
-body.night-mode .weather-night-astro > img {
-    width: 44px !important;
-    height: 44px !important;
-}
-
-/* The radius is already shown in the header */
-body.night-mode #night-aircraft-slot #aircraft-summary .aircraft-stat:first-child {
-    display: none;
-}
-
-body.night-mode #local-alerts h3 {
-    font-size: 13px;
-    margin: 0 0 1px;
+body.v2-hide-stale .stale-badge {
+  display: none;
 }

@@ -1,0 +1,14 @@
+# OS / editor clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+*.bak
+*.tmp
+
+# Local secrets, never commit
+.env
+.env.*
+.dev.vars
+*.local.json
+.claude/

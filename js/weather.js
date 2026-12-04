@@ -1,1158 +1,950 @@
-let rainRadarMap = null;
-let rainRadarLayers = [];
-let rainFrames = [];
-let currentFrame = 0;
-let radarAnimation = null;
-let rainFrameTimes = [];
-let lastGoodWeatherData = null;
+(function () {
+  "use strict";
 
-const RAIN_ACTIVE_THRESHOLD_MM_HR = 0.3;
-const SHORT_DURATION_MINUTES = 5;
-const LONG_DURATION_CAP_MINUTES = 180; // ~3 hours max duration estimate
-const DISPLAY_MODE_STORAGE_KEY = "hosac_display_mode_pref";
-let currentDisplayModePref = "AUTO";
+  const WEATHER_REFRESH_MS = 10 * 60 * 1000;   // Open-Meteo telemetry + forecast panel
+  const RADAR_REFRESH_MS = 5 * 60 * 1000;      // radar embed / RainViewer frame refresh
+  // Live radar (Radar tab): RainViewer publishes a new frame every 10 min; poll every minute so a
+  // new frame appears within ~60 s of being published. Only the newest frame is ever shown.
+  const RADAR_LIVE_POLL_MS = 60 * 1000;
+  const RADAR_STALE_MS = 25 * 60 * 1000;       // newest frame older than this = feed delayed
+  const IFRAME_LOAD_TIMEOUT_MS = 15 * 1000;
 
-const RAIN_WEATHER_CODES = new Set([
-    51, 53, 55, 56, 57,
-    61, 63, 65, 66, 67,
-    80, 81, 82,
-    95, 96, 99
-]);
+  // Used only until the first location fix is published by location.js.
+  const FALLBACK_LAT = 51.725;
+  const FALLBACK_LON = -2.533;
+  const FALLBACK_PLACE = "Current location";
 
-function isRainWeatherCode(code) {
-    return RAIN_WEATHER_CODES.has(Number(code));
-}
+  const DEFAULT_ZOOM = 6;
+  const MIN_ZOOM = 3;
+  const MAX_ZOOM = 11;
+  const RAINVIEWER_MAX_NATIVE_ZOOM = 7; // free RainViewer tiles stop at zoom 7
 
-function getDisplayMode() {
-    try {
-        const saved = localStorage.getItem(DISPLAY_MODE_STORAGE_KEY);
-        if (saved === "DAY" || saved === "NIGHT" || saved === "AUTO") {
-            currentDisplayModePref = saved;
-        }
-    } catch {
-        // Ignore storage errors
+  const LAYER_KEY = "hosac_wx_layer_v1";
+  const PROVIDER_KEY = "hosac_wx_provider_v1";
+  const ZOOM_KEY = "hosac_wx_zoom_v1";
+
+  const VENTUSKY_LAYER_MAP = {
+    radar: "radar",
+    rain24: "rain-1h",
+    windy: "gust",
+    wind: "wind",
+    temp: "temperature-2m"
+  };
+
+  function readStore(key) {
+    try { return localStorage.getItem(key); } catch (_) { return null; }
+  }
+
+  function writeStore(key, val) {
+    try { localStorage.setItem(key, String(val)); } catch (_) {}
+  }
+
+  // "clouds" was the old name of the Forecast (Met Office) tab; keep accepting it.
+  function normalizeLayer(layer) {
+    const k = String(layer == null ? "" : layer).trim().toLowerCase();
+    if (k === "clouds" || k === "cloud" || k === "forecast") return "forecast";
+    return k || "radar";
+  }
+
+  function clampZoom(z) {
+    if (z === null || z === undefined || z === "") return DEFAULT_ZOOM;
+    const n = Math.round(Number(z));
+    return Number.isFinite(n) ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, n)) : DEFAULT_ZOOM;
+  }
+
+  let rainRadarMap = null;
+  let radarTileLayer = null;
+  let radarHomeMarker = null;
+  let currentRadarPath = null;
+  let activeWeatherLayer = normalizeLayer(readStore(LAYER_KEY) || "radar");
+  let currentEmbedZoom = clampZoom(readStore(ZOOM_KEY));
+  let weatherTimer = null;
+  let radarTimer = null;
+  let latestRainViewerPath = null;
+  let useLeafletFallback = readStore(PROVIDER_KEY) === "leaflet";
+  let isForecastExpanded = false;
+  let pendingFrame = null;
+  let lastEmbedLocKey = "";
+  let weatherReqId = 0;
+  let lastWeatherOkAt = 0;
+  let lastRadarAt = 0;
+  let latestRainViewerTime = 0;   // unix seconds of the newest radar frame
+  let radarLiveTimer = null;
+  let radarBadgeTimer = null;
+  let radarCenterKey = "";        // location the radar map was last centred on
+
+  function isForecastLayer(layer) {
+    return normalizeLayer(layer == null ? activeWeatherLayer : layer) === "forecast";
+  }
+
+  // The Radar tab is always the live RainViewer map (no Ventusky timeline, so no browsing the past).
+  // Other tabs use Ventusky unless it failed / the user switched source.
+  function usesLiveRadarMap() {
+    if (isForecastLayer()) return false;
+    return activeWeatherLayer === "radar" || useLeafletFallback;
+  }
+
+  function ensureRadarLiveBadge() {
+    const host = getEmbedHost();
+    if (!host) return null;
+    let badge = document.getElementById("wx-radar-live-badge");
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.id = "wx-radar-live-badge";
+      badge.setAttribute("aria-live", "polite");
+      badge.style.cssText =
+        "position:absolute;left:10px;bottom:22px;z-index:1001;display:none;align-items:center;gap:6px;" +
+        "padding:4px 9px;border-radius:999px;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.35);" +
+        "color:#f8fafc;font:700 11px/1.2 system-ui,-apple-system,sans-serif;letter-spacing:0.04em;pointer-events:none;";
+      host.appendChild(badge);
     }
-    return currentDisplayModePref;
-}
+    return badge;
+  }
 
-function setDisplayMode(pref) {
-    const normalized = (pref === "DAY" || pref === "NIGHT" || pref === "AUTO") ? pref : "AUTO";
-    currentDisplayModePref = normalized;
-    try {
-        localStorage.setItem(DISPLAY_MODE_STORAGE_KEY, normalized);
-    } catch {
-        // Ignore storage errors
+  function updateRadarLiveBadge() {
+    const badge = ensureRadarLiveBadge();
+    if (!badge) return;
+    const show = usesLiveRadarMap();
+    badge.style.display = show ? "flex" : "none";
+    if (!show) return;
+    if (!latestRainViewerTime) {
+      badge.innerHTML = `<span style="color:#94a3b8">●</span> LIVE RADAR · connecting…`;
+      return;
     }
-    syncModeSelectorButtons(normalized);
-    if (lastGoodWeatherData) {
-        applyModeOverride(lastGoodWeatherData);
-    } else {
-        loadWeather();
-    }
-}
+    const ageMs = Date.now() - latestRainViewerTime * 1000;
+    const mins = Math.max(0, Math.round(ageMs / 60000));
+    const clock = new Date(latestRainViewerTime * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const stale = ageMs > RADAR_STALE_MS;
+    const dot = stale ? "#f59e0b" : "#22c55e";
+    const label = stale ? "RADAR DELAYED" : "LIVE RADAR";
+    badge.innerHTML = `<span style="color:${dot}">●</span> ${label} · ${clock} · ${mins < 1 ? "just now" : `${mins} min ago`}`;
+  }
 
-function syncModeSelectorButtons(pref) {
-    document.querySelectorAll("#display-mode-selector .mode-btn").forEach(btn => {
-        const isActive = btn.getAttribute("data-mode-pref") === pref;
-        btn.classList.toggle("active", isActive);
+  // Checks for a newer radar frame and swaps it in. Cheap: one small JSON request.
+  function pollLiveRadar(force) {
+    if (!usesLiveRadarMap()) return;
+    if (document.hidden && !force) return;
+    // Skip while the radar isn't on screen (e.g. Night Sky has replaced the weather pane).
+    const mapEl = document.getElementById("weather-map");
+    if (!force && mapEl && rainRadarMap && mapEl.offsetParent === null) return;
+    refreshRainViewerTimestamp().then(() => {
+      if (usesLiveRadarMap()) updateRainRadar(activeWeatherLayer);
     });
-}
+  }
 
-function bindDisplayModeSelector() {
-    const container = document.getElementById("display-mode-selector");
-    if (!container || container.dataset.bound === "true") return;
-    container.dataset.bound = "true";
+  function setText(id, value) {
+    const el = document.getElementById(id);
+    if (el && value != null) {
+      el.textContent = String(value);
+    }
+  }
 
-    syncModeSelectorButtons(getDisplayMode());
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
 
-    container.querySelectorAll(".mode-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-            const pref = btn.getAttribute("data-mode-pref") || "AUTO";
-            setDisplayMode(pref);
-        });
-    });
-}
+  function formatLocalDateYmd(date = new Date()) {
+    const yyyy = date.getFullYear();
+    const mm = String(date.getMonth() + 1).padStart(2, "0");
+    const dd = String(date.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
 
-function applyModeOverride(data, now = new Date()) {
-    const sunrise = new Date(data.daily.sunrise[0]);
-    const sunset = new Date(data.daily.sunset[0]);
+  // The Met Office forecast URL is keyed by a geohash of the place, so derive it from the live position.
+  const GEOHASH_BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 
-    let nextEvent;
-    let eventTime;
-    let autoMode;
+  function encodeGeohash(lat, lon, precision) {
+    const len = precision || 9;
+    const latR = [-90, 90];
+    const lonR = [-180, 180];
+    let hash = "";
+    let idx = 0;
+    let bit = 0;
+    let even = true;
+    while (hash.length < len) {
+      const range = even ? lonR : latR;
+      const val = even ? lon : lat;
+      const mid = (range[0] + range[1]) / 2;
+      if (val >= mid) {
+        idx = idx * 2 + 1;
+        range[0] = mid;
+      } else {
+        idx = idx * 2;
+        range[1] = mid;
+      }
+      even = !even;
+      bit += 1;
+      if (bit === 5) {
+        hash += GEOHASH_BASE32[idx];
+        bit = 0;
+        idx = 0;
+      }
+    }
+    return hash;
+  }
 
-    if (now < sunrise) {
-        nextEvent = "Sunrise";
-        eventTime = sunrise;
-        autoMode = "NIGHT";
-    } else if (now < sunset) {
-        nextEvent = "Sunset";
-        eventTime = sunset;
-        autoMode = "DAY";
-    } else {
-        nextEvent = "Sunrise";
-        eventTime = new Date(sunrise);
-        eventTime.setDate(eventTime.getDate() + 1);
-        autoMode = "NIGHT";
+  function buildMetOfficeForecastUrl() {
+    const { lat, lon } = getCoords();
+    return `https://weather.metoffice.gov.uk/forecast/${encodeGeohash(lat, lon, 9)}#?date=${formatLocalDateYmd(new Date())}`;
+  }
+
+  function reportWeatherHealth(status, detail) {
+    try {
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
+        window.HOSAC_V2.updateFeedHealth("weather", status, detail);
+      }
+    } catch (_) {}
+  }
+
+  function getCoords() {
+    const loc = window.currentLocation && typeof window.currentLocation === "object" ? window.currentLocation : null;
+    const num = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+
+    let lat = num(window.currentLat);
+    let lon = num(window.currentLon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      lat = num(loc && loc.lat);
+      lon = num(loc && loc.lon);
     }
 
-    const pref = getDisplayMode();
-    const effectiveMode = pref === "AUTO" ? autoMode : pref;
-    const aircraftRadius = effectiveMode === "NIGHT" ? 75 : 50;
-
-    return {
-        pref,
-        mode: effectiveMode,
-        autoMode,
-        nextEvent,
-        eventTime,
-        aircraftRadius
-    };
-}
-
-function degreesToCompass(degrees) {
-
-    const directions = [
-        "N", "NNE", "NE", "ENE",
-        "E", "ESE", "SE", "SSE",
-        "S", "SSW", "SW", "WSW",
-        "W", "WNW", "NW", "NNW"
-    ];
-
-    const index = Math.round(degrees / 22.5) % 16;
-
-    return directions[index];
-}
-
-function weatherCodeToText(code) {
-
-    const descriptions = {
-        0: "Clear Sky",
-        1: "Mainly Clear",
-        2: "Partly Cloudy",
-        3: "Overcast",
-        45: "Fog",
-        48: "Depositing Fog",
-        51: "Light Drizzle",
-        53: "Moderate Drizzle",
-        55: "Dense Drizzle",
-        61: "Light Rain",
-        63: "Moderate Rain",
-        65: "Heavy Rain",
-        71: "Light Snow",
-        73: "Moderate Snow",
-        75: "Heavy Snow",
-        80: "Rain Showers",
-        81: "Heavy Showers",
-        82: "Violent Showers",
-        95: "Thunderstorm"
-    };
-
-    return descriptions[code] || "Unknown";
-}
-
-function moonPhaseToText(phase) {
-
-    if (phase < 0.06 || phase >= 0.94)
-        return "New Moon";
-
-    if (phase < 0.19)
-        return "Waxing Crescent";
-
-    if (phase < 0.31)
-        return "First Quarter";
-
-    if (phase < 0.44)
-        return "Waxing Gibbous";
-
-    if (phase < 0.56)
-        return "Full Moon";
-
-    if (phase < 0.69)
-        return "Waning Gibbous";
-
-    if (phase < 0.81)
-        return "Last Quarter";
-
-    return "Waning Crescent";
-
-}
-
-function moonPhaseImage(phase) {
-
-    if (phase < 0.06 || phase >= 0.94)
-        return "images/moon/new-moon.png";
-
-    if (phase < 0.19)
-        return "images/moon/waxing-crescent.png";
-
-    if (phase < 0.31)
-        return "images/moon/first-quarter.png";
-
-    if (phase < 0.44)
-        return "images/moon/waxing-gibbous.png";
-
-    if (phase < 0.56)
-        return "images/moon/full-moon.png";
-
-    if (phase < 0.69)
-        return "images/moon/waning-gibbous.png";
-
-    if (phase < 0.81)
-        return "images/moon/last-quarter.png";
-
-    return "images/moon/waning-crescent.png";
-
-}
-
-function classifyRainRate(mmPerHour) {
-    if (mmPerHour >= 2.0) return "Heavy";
-    if (mmPerHour >= 0.5) return "Moderate";
-    if (mmPerHour >= RAIN_ACTIVE_THRESHOLD_MM_HR) return "Light";
-    return null;
-}
-
-function formatDurationPhrase(totalMinutes) {
-    if (totalMinutes < 60) {
-        const mins = Math.max(1, Math.round(totalMinutes));
-        return `${mins} min${mins === 1 ? "" : "s"}`;
+    const hasFix = Number.isFinite(lat) && Number.isFinite(lon);
+    if (!hasFix) {
+      lat = FALLBACK_LAT;
+      lon = FALLBACK_LON;
     }
 
-    const hours = Math.floor(totalMinutes / 60);
-    const remMins = Math.round((totalMinutes % 60) / 5) * 5;
+    const rawName = (typeof window.currentLocationName === "string" && window.currentLocationName.trim())
+      ? window.currentLocationName.trim()
+      : (loc && typeof loc.name === "string" && loc.name.trim())
+        ? loc.name.trim()
+        : FALLBACK_PLACE;
+    const label = rawName.replace(/[;=]/g, "").slice(0, 32) || FALLBACK_PLACE;
+    return { lat, lon, label, hasFix };
+  }
 
-    if (remMins === 0) {
-        return `${hours} hour${hours === 1 ? "" : "s"}`;
-    }
-    if (remMins === 60) {
-        return `${hours + 1} hour${hours + 1 === 1 ? "" : "s"}`;
-    }
+  function locKey() {
+    const { lat, lon, label } = getCoords();
+    return `${lat.toFixed(3)},${lon.toFixed(3)},${label}`;
+  }
 
-    return `${hours}h ${remMins}m`;
-}
+  function buildVentuskyUrl(layerKey, zoom) {
+    const { lat, lon, label } = getCoords();
+    const layerCode = VENTUSKY_LAYER_MAP[layerKey] || "rain-1h";
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(Number(zoom) || DEFAULT_ZOOM)));
+    const latStr = lat.toFixed(3);
+    const lonStr = lon.toFixed(3);
 
-function formatLongRainDetail(intensity, now) {
-    if (intensity === "Light") {
-        return "Persistent drizzle forecast";
-    }
+    const params = new URLSearchParams();
+    params.set("p", `${latStr};${lonStr};${z}`);
+    params.set("l", layerCode);
+    params.set("pin", `${latStr};${lonStr};dot;${label}`);
+    return `https://embed.ventusky.com/?${params.toString()}`;
+  }
 
-    if (now.getHours() < 12) {
-        return "Expected through the morning";
-    }
-
-    return "Expected for much of today";
-}
-
-function buildRainSeries(data, nowMs) {
-    if (
-        data.minutely_15 &&
-        Array.isArray(data.minutely_15.time) &&
-        Array.isArray(data.minutely_15.precipitation) &&
-        data.minutely_15.time.length > 0
-    ) {
-        const stepMinutes = 15;
-        const points = [];
-
-        for (let i = 0; i < data.minutely_15.time.length; i++) {
-            const tMs = new Date(data.minutely_15.time[i]).getTime();
-            const endMs = tMs + stepMinutes * 60000;
-            if (endMs <= nowMs) continue;
-
-            const rawMm = Math.max(0, Number(data.minutely_15.precipitation[i]) || 0);
-            points.push({
-                startMs: Math.max(tMs, nowMs),
-                endMs,
-                rateMmHr: rawMm * (60 / stepMinutes)
-            });
-        }
-
-        if (points.length > 0) {
-            return points;
-        }
-    }
-
-    if (
-        data.hourly &&
-        Array.isArray(data.hourly.time) &&
-        Array.isArray(data.hourly.precipitation)
-    ) {
-        const stepMinutes = 60;
-        const points = [];
-
-        for (let i = 0; i < data.hourly.time.length; i++) {
-            const tMs = new Date(data.hourly.time[i]).getTime();
-            const endMs = tMs + stepMinutes * 60000;
-            if (endMs <= nowMs) continue;
-
-            const rawMm = Math.max(0, Number(data.hourly.precipitation[i]) || 0);
-            points.push({
-                startMs: Math.max(tMs, nowMs),
-                endMs,
-                rateMmHr: rawMm
-            });
-        }
-
-        return points;
-    }
-
-    return [];
-}
-
-function evaluateRainForecast(data, now = new Date()) {
-    const nowMs = now.getTime();
-    const series = buildRainSeries(data, nowMs);
-    const codeIsRainy = isRainWeatherCode(data?.current_weather?.weathercode);
-
-    if (series.length === 0) {
-        if (codeIsRainy) {
-            return {
-                state: "ACTIVE",
-                intensity: "Light",
-                headline: "🌧 LIGHT RAIN",
-                detail: "Observed in current weather"
-            };
-        }
-        return {
-            state: "DRY",
-            intensity: null,
-            headline: "✅ DRY",
-            detail: "No rain expected"
-        };
-    }
-
-    const currentRate = series[0].rateMmHr;
-    const isActiveNow =
-        currentRate >= RAIN_ACTIVE_THRESHOLD_MM_HR ||
-        (codeIsRainy && currentRate > 0);
-
-    if (isActiveNow) {
-        const effectiveRate = Math.max(currentRate, RAIN_ACTIVE_THRESHOLD_MM_HR);
-        const intensity = classifyRainRate(effectiveRate) || "Light";
-        let endTimeMs = null;
-
-        // Require two consecutive low slots before declaring a break so brief lulls don't flicker
-        for (let i = 0; i < series.length; i++) {
-            const nextIsDry =
-                series[i].rateMmHr < RAIN_ACTIVE_THRESHOLD_MM_HR &&
-                (!series[i + 1] || series[i + 1].rateMmHr < RAIN_ACTIVE_THRESHOLD_MM_HR);
-            if (nextIsDry) {
-                endTimeMs = series[i].startMs;
-                break;
-            }
-        }
-
-        const remainingMinutes =
-            endTimeMs === null
-                ? LONG_DURATION_CAP_MINUTES
-                : Math.min(LONG_DURATION_CAP_MINUTES, Math.max(0, (endTimeMs - nowMs) / 60000));
-
-        const headlineIcon = intensity === "Light" ? "🌧" : "⚠";
-        const headline = `${headlineIcon} ${intensity.toUpperCase()} RAIN`;
-
-        if (remainingMinutes < SHORT_DURATION_MINUTES) {
-            return {
-                state: "ACTIVE",
-                intensity,
-                headline,
-                detail: "Rain ending shortly"
-            };
-        }
-
-        if (remainingMinutes >= LONG_DURATION_CAP_MINUTES) {
-            return {
-                state: "ACTIVE",
-                intensity,
-                headline,
-                detail: formatLongRainDetail(intensity, now)
-            };
-        }
-
-        const durationText = formatDurationPhrase(remainingMinutes);
-        if (intensity === "Light") {
-            return {
-                state: "ACTIVE",
-                intensity,
-                headline,
-                detail: `Rain ending in ${durationText}`
-            };
-        }
-
-        return {
-            state: "ACTIVE",
-            intensity,
-            headline,
-            detail: `Expected for next ${durationText}`
-        };
-    }
-
-    const maxLookAheadMs = nowMs + 6 * 60 * 60 * 1000;
-    for (let i = 0; i < series.length; i++) {
-        const pt = series[i];
-        if (pt.startMs > maxLookAheadMs) break;
-
-        if (pt.rateMmHr >= RAIN_ACTIVE_THRESHOLD_MM_HR) {
-            const minsUntilRain = Math.max(1, Math.round((pt.startMs - nowMs) / 60000));
-            return {
-                state: "APPROACHING",
-                intensity: null,
-                headline: "🌧 RAIN APPROACHING",
-                detail: `Arriving in ${formatDurationPhrase(minsUntilRain)}`
-            };
-        }
-    }
-
-    return {
-        state: "DRY",
-        intensity: null,
-        headline: "✅ DRY",
-        detail: "No rain expected"
-    };
-}
-
-function getNext2HourRainMetrics(data, now = new Date()) {
-    const nowMs = now.getTime();
-    const twoHoursMs = nowMs + 2 * 60 * 60 * 1000;
-    const weatherCode = Number(data?.current_weather?.weathercode);
-    const codeIsRainy = isRainWeatherCode(weatherCode);
-
-    let currentRateMmHr = 0;
-    let peakRateMmHr = 0;
-    let total2hMm = 0;
-
-    if (
-        data.minutely_15 &&
-        Array.isArray(data.minutely_15.time) &&
-        Array.isArray(data.minutely_15.precipitation)
-    ) {
-        const stepMs = 15 * 60000;
-        let seenCurrent = false;
-
-        for (let i = 0; i < data.minutely_15.time.length; i++) {
-            const startMs = new Date(data.minutely_15.time[i]).getTime();
-            const endMs = startMs + stepMs;
-            if (endMs <= nowMs) continue;
-            if (startMs >= twoHoursMs) break;
-
-            const mm15 = Math.max(0, Number(data.minutely_15.precipitation[i]) || 0);
-            const rateMmHr = mm15 * 4;
-
-            if (!seenCurrent) {
-                currentRateMmHr = rateMmHr;
-                seenCurrent = true;
-            }
-            if (rateMmHr > peakRateMmHr) {
-                peakRateMmHr = rateMmHr;
-            }
-            total2hMm += mm15;
-        }
-    } else if (
-        data.hourly &&
-        Array.isArray(data.hourly.time) &&
-        Array.isArray(data.hourly.precipitation)
-    ) {
-        const stepMs = 60 * 60000;
-        let seenCurrent = false;
-
-        for (let i = 0; i < data.hourly.time.length; i++) {
-            const startMs = new Date(data.hourly.time[i]).getTime();
-            const endMs = startMs + stepMs;
-            if (endMs <= nowMs) continue;
-            if (startMs >= twoHoursMs) break;
-
-            const hrMm = Math.max(0, Number(data.hourly.precipitation[i]) || 0);
-            if (!seenCurrent) {
-                currentRateMmHr = hrMm;
-                seenCurrent = true;
-            }
-            if (hrMm > peakRateMmHr) {
-                peakRateMmHr = hrMm;
-            }
-            const overlapStart = Math.max(startMs, nowMs);
-            const overlapEnd = Math.min(endMs, twoHoursMs);
-            const fraction = Math.max(0, (overlapEnd - overlapStart) / stepMs);
-            total2hMm += hrMm * fraction;
-        }
-    }
-
-    const isRainingNow =
-        currentRateMmHr >= RAIN_ACTIVE_THRESHOLD_MM_HR ||
-        (codeIsRainy && currentRateMmHr > 0);
-
-    let statusLabel;
-    let statusColour;
-
-    if (isRainingNow && peakRateMmHr >= 2.0) {
-        statusLabel = "HEAVY NOW";
-        statusColour = "#ef4444";
-    } else if (isRainingNow) {
-        statusLabel = "RAINING NOW";
-        statusColour = "#38bdf8";
-    } else if (peakRateMmHr >= 2.0) {
-        statusLabel = "HEAVY";
-        statusColour = "#ef4444";
-    } else if (peakRateMmHr >= 0.5) {
-        statusLabel = "LIKELY";
-        statusColour = "#f97316";
-    } else if (peakRateMmHr > 0 || (codeIsRainy && currentRateMmHr === 0)) {
-        statusLabel = "POSSIBLE";
-        statusColour = "#eab308";
-    } else {
-        statusLabel = "DRY";
-        statusColour = "#22c55e";
-    }
-
-    return {
-        isRainingNow,
-        currentRateMmHr,
-        peakRateMmHr,
-        total2hMm,
-        statusLabel,
-        statusColour
-    };
-}
-
-function getRainTheme(rainForecast) {
-    if (rainForecast.state === "APPROACHING") {
-        return {
-            label: "APPROACHING",
-            bg: "rgba(234, 179, 8, 0.14)",
-            badgeBg: "rgba(234, 179, 8, 0.22)",
-            color: "#eab308",
-            border: "rgba(234, 179, 8, 0.45)"
-        };
-    }
-
-    if (rainForecast.state === "ACTIVE") {
-        if (rainForecast.intensity === "Heavy") {
-            return {
-                label: "HEAVY",
-                bg: "rgba(239, 68, 68, 0.15)",
-                badgeBg: "rgba(239, 68, 68, 0.24)",
-                color: "#ef4444",
-                border: "rgba(239, 68, 68, 0.5)"
-            };
-        }
-        if (rainForecast.intensity === "Moderate") {
-            return {
-                label: "MODERATE",
-                bg: "rgba(249, 115, 22, 0.15)",
-                badgeBg: "rgba(249, 115, 22, 0.24)",
-                color: "#f97316",
-                border: "rgba(249, 115, 22, 0.5)"
-            };
-        }
-        return {
-            label: "LIGHT",
-            bg: "rgba(56, 189, 248, 0.14)",
-            badgeBg: "rgba(56, 189, 248, 0.22)",
-            color: "#38bdf8",
-            border: "rgba(56, 189, 248, 0.5)"
-        };
-    }
-
-    return {
-        label: "DRY",
-        bg: "rgba(34, 197, 94, 0.12)",
-        badgeBg: "rgba(34, 197, 94, 0.2)",
-        color: "#22c55e",
-        border: "rgba(34, 197, 94, 0.45)"
-    };
-}
-
-function formatRainBadge(rainForecast) {
-    const theme = getRainTheme(rainForecast);
-    return `<span class="rain-intel-badge" style="
-        background:${theme.badgeBg};
-        color:${theme.color};
-        border:1px solid ${theme.border};
-    ">${theme.label}</span>`;
-}
-
-function isValidWeatherPayload(data) {
-    return Boolean(
-        data &&
-        data.current_weather &&
-        typeof data.current_weather.winddirection === "number" &&
-        typeof data.current_weather.windspeed === "number" &&
-        typeof data.current_weather.temperature === "number" &&
-        data.hourly &&
-        Array.isArray(data.hourly.precipitation) &&
-        data.daily &&
-        Array.isArray(data.daily.sunrise) &&
-        Array.isArray(data.daily.sunset) &&
-        Array.isArray(data.daily.moon_phase)
+  function getEmbedHost() {
+    return (
+      document.getElementById("weather-map-container") ||
+      document.getElementById("weather-map")?.parentElement ||
+      null
     );
-}
+  }
 
-async function loadWeather() {
-    bindDisplayModeSelector();
-
-    if (!currentLat || !currentLon) {
-        return;
+  function ensureZoomButtons(host) {
+    if (!host || document.getElementById("wx-embed-zoom-controls")) return;
+    if (getComputedStyle(host).position === "static") {
+      host.style.position = "relative";
     }
 
-    const url =
-        `https://api.open-meteo.com/v1/forecast
-    ?latitude=${currentLat}
-    &longitude=${currentLon}
-    &current_weather=true
-    &minutely_15=precipitation
-    &hourly=relative_humidity_2m,cloud_cover,pressure_msl,apparent_temperature,precipitation
-    &daily=sunrise,sunset,moonrise,moonset,moon_phase
-    &timezone=auto`
-            .replace(/\s/g, '');
-
-    try {
-
-        let data = null;
-
-        try {
-            const response = await fetch(url);
-            const json = await response.json();
-
-            if (response.ok && isValidWeatherPayload(json)) {
-                data = json;
-                lastGoodWeatherData = json;
-                window.lastWeatherData = json;
-            } else {
-                console.warn(
-                    "Open-Meteo returned error or incomplete payload:",
-                    response.status,
-                    json
-                );
-            }
-        } catch (fetchError) {
-            console.warn("Open-Meteo fetch failed:", fetchError);
-        }
-
-        if (!data) {
-            if (lastGoodWeatherData) {
-                console.info("Using last cached Open-Meteo weather payload.");
-                data = lastGoodWeatherData;
-            } else {
-                return;
-            }
-        }
-
-        const windDirection =
-            degreesToCompass(
-                data.current_weather.winddirection
-            );
-
-        const sunrise =
-            new Date(data.daily.sunrise[0]);
-
-        const sunset =
-            new Date(data.daily.sunset[0]);
-
-        const moonrise =
-            new Date(data.daily.moonrise[0]);
-
-        const moonset =
-            new Date(data.daily.moonset[0]);
-
-        const moonriseText =
-            moonrise.toLocaleTimeString("en-GB", {
-                hour: "2-digit",
-                minute: "2-digit"
-            });
-
-        const moonsetText =
-            moonset.toLocaleTimeString("en-GB", {
-                hour: "2-digit",
-                minute: "2-digit"
-            });
-
-        const sunriseText =
-            sunrise.toLocaleTimeString("en-GB", {
-                hour: "2-digit",
-                minute: "2-digit"
-            });
-
-        const sunsetText =
-            sunset.toLocaleTimeString("en-GB", {
-                hour: "2-digit",
-                minute: "2-digit"
-            });
-
-        const now = new Date();
-        const modeInfo = applyModeOverride(data, now);
-        const { pref, mode, nextEvent, eventTime, aircraftRadius } = modeInfo;
-
-        const eventTimeText =
-            eventTime.toLocaleTimeString("en-GB", {
-                hour: "2-digit",
-                minute: "2-digit"
-            });
-
-        const prefLabel = pref === "AUTO" ? "" : ` [${pref}]`;
-        document.getElementById("mode").textContent =
-            `Mode: ${mode}${prefLabel} · ${nextEvent} ${eventTimeText}`;
-
-        document.getElementById(
-            "weather-title"
-        ).textContent =
-            mode === "NIGHT"
-                ? "Sky Intelligence"
-                : "Weather Intelligence";
-
-        document.getElementById("radius").textContent =
-            `Radius: ${aircraftRadius}mi`;
-
-        document.getElementById("aircraft-radius").textContent =
-            `${aircraftRadius} miles`;
-
-        updateAircraftRadius(
-            aircraftRadius
-        );
-
-        // Any failure while redrawing the maps must not stop the weather panel
-        try {
-            setMapTheme(
-                mode
-            );
-
-            updateRainRadar();
-        } catch (themeError) {
-            console.error("Map theme update failed", themeError);
-        }
-
-        if (mode === "NIGHT") {
-
-            document.body.classList.add(
-                "night-mode"
-            );
-
-        } else {
-
-            document.body.classList.remove(
-                "night-mode"
-            );
-        }
-
-        const weatherText =
-            weatherCodeToText(
-                data.current_weather.weathercode
-            );
-
-        const moonPhase =
-            moonPhaseToText(
-                data.daily.moon_phase[0]
-            );
-
-        const moonPhaseValue =
-            data.daily.moon_phase[0];
-
-        const moonIllumination =
-            Math.round(
-                (
-                    1 -
-                    Math.cos(
-                        moonPhaseValue * 2 * Math.PI
-                    )
-                ) / 2 * 100
-            );
-
-        const moonImage =
-            moonPhaseImage(
-                data.daily.moon_phase[0]
-            );
-
-        const currentHour =
-            now.getHours();
-
-        const humidity =
-            data.hourly.relative_humidity_2m[currentHour];
-
-        const cloudCover =
-            data.hourly.cloud_cover[currentHour];
-
-        const pressure =
-            Math.round(
-                data.hourly.pressure_msl[currentHour]
-            );
-
-        const feelsLike =
-            Math.round(
-                data.hourly.apparent_temperature[currentHour]
-            );
-
-        const rain2h = getNext2HourRainMetrics(data, now);
-        const maxRain = rain2h.total2hMm;
-        const rainRisk = rain2h.statusLabel;
-        const rainColour = rain2h.statusColour;
-
-        const rainForecast =
-            evaluateRainForecast(
-                data,
-                now
-            );
-
-        const rainTheme =
-            getRainTheme(
-                rainForecast
-            );
-
-        const rainBadgeHtml =
-            formatRainBadge(
-                rainForecast
-            );
-
-        let weatherAlert =
-            "None";
-
-        if (rain2h.peakRateMmHr >= 3.0) {
-
-            weatherAlert =
-                "Heavy rain expected";
-
-        } else if (
-            data.current_weather.windspeed >= 30
-        ) {
-
-            weatherAlert =
-                "Strong winds";
-
-        } else if (
-            cloudCover >= 95
-        ) {
-
-            weatherAlert =
-                "Low cloud";
-
-        }
-
-        const hasActiveWeatherAlert =
-            weatherAlert !== "None";
-
-        const windSpeedRounded =
-            Math.round(data.current_weather.windspeed);
-
-        document.getElementById("weather-content").innerHTML = `
-            <div class="weather-intel-hero" style="
-                background:${rainTheme.bg};
-                border:1px solid ${rainTheme.border};
-                border-left:4px solid ${rainTheme.color};
-            ">
-                <div class="weather-intel-top">
-                    <span class="weather-intel-headline" style="color:${rainTheme.color};">
-                        ${rainForecast.headline}
-                    </span>
-                    ${rainBadgeHtml}
-                </div>
-                <div class="weather-intel-detail">${rainForecast.detail}</div>
-            </div>
-
-            <p class="weather-grid-item"><strong>Condition:</strong> ${weatherText}</p>
-            <p class="weather-grid-item"><strong>Temperature:</strong> ${data.current_weather.temperature}°C</p>
-
-            <p class="weather-grid-item"><strong>Feels Like:</strong> ${feelsLike}°C</p>
-            <p class="weather-grid-item"><strong>Wind:</strong> ${windDirection} (${data.current_weather.winddirection}°) ${windSpeedRounded} km/h</p>
-
-            <p class="weather-grid-item"><strong>Cloud Cover:</strong> ${cloudCover}%</p>
-            <p class="weather-grid-item"><strong>Rain Next 2h:</strong>
-                <span style="color:${rainColour};font-weight:bold;">${rainRisk}</span>
-                (${maxRain.toFixed(1)} mm)
-            </p>
-
-            <p class="weather-alert-row ${hasActiveWeatherAlert ? "is-active" : ""}">
-                <strong>Weather Alert:</strong> ${weatherAlert}
-            </p>
-
-            <hr class="weather-divider">
-
-            <p class="weather-grid-item weather-ref"><strong>Humidity:</strong> ${humidity}%</p>
-            <p class="weather-grid-item weather-ref"><strong>Pressure:</strong> ${pressure} hPa</p>
-
-            <p class="weather-grid-item weather-ref"><strong>Sunrise:</strong> ${sunriseText}</p>
-            <p class="weather-grid-item weather-ref"><strong>Sunset:</strong> ${sunsetText}</p>
-
-            ${mode === "NIGHT" ? `
-
-            <hr class="weather-divider">
-
-            <div class="weather-night-astro">
-
-                <div>
-
-                    <p><strong>Moon Phase:</strong>
-                    ${moonPhase}</p>
-
-                    <p><strong>Illumination:</strong>
-                    ${moonIllumination}%</p>
-
-                    <p><strong>Moonrise:</strong>
-                    ${moonriseText}</p>
-
-                    <p><strong>Moonset:</strong>
-                    ${moonsetText}</p>
-
-                </div>
-
-                <img
-                    src="${moonImage}"
-                    alt="Moon Phase"
-                    style="
-                        width:100px;
-                        height:100px;
-                        object-fit:contain;
-                    ">
-
-            </div>
-
-            ` : ""}
-        `;
-
-        if (typeof renderTonightSummary === "function") {
-            renderTonightSummary({
-                mode,
-                cloudCover,
-                moonPhase,
-                moonIllumination,
-                lat: currentLat,
-                lon: currentLon
-            });
-        }
-
-    } catch (error) {
-
-        console.error("Weather load failed", error);
-
-    }
-
-}
-
-function updateRainRadar() {
-
-    if (!currentLat || !currentLon) {
-        return;
-    }
-
-    if (document.body.classList.contains("night-mode")) {
-        return;
-    }
-
-    if (!rainRadarMap) {
-
-        rainRadarMap =
-            L.map("rain-radar", {
-                zoomControl: false,
-                attributionControl: false
-            }).setView(
-                [
-                    currentLat,
-                    currentLon
-                ],
-                7
-            );
-
-        L.tileLayer(
-            "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-        ).addTo(
-            rainRadarMap
-        );
-
-        addRadarTimeControl();
-
-        loadRainViewerLayer();
-
-    }
-
-}
-
-async function loadRainViewerLayer() {
-
-    // The radar map only exists once it has been created in day mode,
-    // so there is nothing to add layers to at night.
-    if (!rainRadarMap) {
-        return;
-    }
-
-    try {
-
-        const response =
-            await fetch(
-                "https://api.rainviewer.com/public/weather-maps.json"
-            );
-
-        const data =
-            await response.json();
-
-        rainFrames =
-            data.radar.past.map(
-                frame =>
-                    `${data.host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`
-            );
-
-        rainFrameTimes =
-            data.radar.past.map(
-                frame => frame.time
-            );
-
-        // Replace the old frames with the newest ones, so the radar
-        // keeps up with the clock instead of freezing on the first load
-        {
-
-            rainRadarLayers.forEach(layer => {
-                rainRadarMap.removeLayer(layer);
-            });
-
-            rainRadarLayers = [];
-            currentFrame = 0;
-
-            rainFrames.forEach(frameUrl => {
-
-                const layer =
-                    L.tileLayer(
-                        frameUrl,
-                        {
-                            opacity: 0
-                        }
-                    ).addTo(
-                        rainRadarMap
-                    );
-
-                rainRadarLayers.push(
-                    layer
-                );
-
-            });
-
-            if (rainRadarLayers.length > 0) {
-                rainRadarLayers[0]
-                    .setOpacity(0.65);
-            }
-
-            updateRadarTimeLabel(0);
-
-        }
-
-        if (!radarAnimation) {
-
-            startRadarAnimation();
-
-        }
-
-    } catch (err) {
-
-        console.error(
-            "RainViewer load failed",
-            err
-        );
-
-    }
-
-}
-
-// Clock shown in the corner of the radar for the frame being displayed
-function updateRadarTimeLabel(index) {
-
-    const el = document.getElementById("radar-time");
-
-    if (!el || !rainFrameTimes[index]) {
-        return;
-    }
-
-    const when = new Date(rainFrameTimes[index] * 1000);
-
-    const clock =
-        when.toLocaleTimeString("en-GB", {
-            hour: "2-digit",
-            minute: "2-digit"
-        });
-
-    const minsAgo =
-        Math.round(
-            (Date.now() - when.getTime()) / 60000
-        );
-
-    const isLatest =
-        index === rainFrameTimes.length - 1;
-
-    el.textContent =
-        `🌧 ${clock}` +
-        (isLatest
-            ? " · latest"
-            : ` · ${minsAgo} min ago`);
-
-}
-
-function addRadarTimeControl() {
-
-    if (!rainRadarMap || document.getElementById("radar-time")) {
-        return;
-    }
-
-    const control = L.control({ position: "topright" });
-
-    control.onAdd = function () {
-
-        const div = L.DomUtil.create("div", "radar-time");
-
-        div.id = "radar-time";
-
-        div.style.cssText =
-            "background:rgba(17,24,39,0.88);" +
-            "color:#fff;" +
-            "padding:4px 10px;" +
-            "border-radius:6px;" +
-            "font:bold 13px Arial,sans-serif;" +
-            "border:1px solid #4da6ff;" +
-            "white-space:nowrap;";
-
-        return div;
-
+    const bar = document.createElement("div");
+    bar.id = "wx-embed-zoom-controls";
+    bar.style.cssText =
+      "position:absolute;top:10px;right:10px;z-index:25;display:flex;gap:4px;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:3px;";
+
+    const btnStyle =
+      "min-width:28px;height:26px;padding:0 7px;border:1px solid rgba(148,163,184,0.28);border-radius:6px;background:#1e293b;color:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;";
+
+    const mk = (text, title, extra) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.title = title;
+      b.style.cssText = btnStyle + (extra || "");
+      return b;
     };
 
-    control.addTo(rainRadarMap);
+    const outBtn = mk("−", "Zoom Out");
+    const lblBtn = mk(`Z${currentEmbedZoom}`, `Reset Zoom (${DEFAULT_ZOOM})`, "font-size:11px;");
+    lblBtn.id = "wx-embed-zoom-label";
+    const inBtn = mk("+", "Zoom In");
+    const srcBtn = mk("⇄", "Switch radar source (Ventusky / RainViewer)", "font-size:13px;");
+    srcBtn.id = "wx-embed-source-btn";
 
-}
+    const wire = (btn, fn) => btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    });
+    wire(outBtn, () => setWeatherEmbedZoom(currentEmbedZoom - 1));
+    wire(lblBtn, () => setWeatherEmbedZoom(DEFAULT_ZOOM));
+    wire(inBtn, () => setWeatherEmbedZoom(currentEmbedZoom + 1));
+    wire(srcBtn, toggleRadarProvider);
 
-function startRadarAnimation() {
+    [outBtn, lblBtn, inBtn, srcBtn].forEach((b) => bar.appendChild(b));
+    host.appendChild(bar);
+  }
 
-    radarAnimation =
-        setInterval(() => {
+  function setWeatherEmbedZoom(nextZoom) {
+    currentEmbedZoom = clampZoom(nextZoom);
+    writeStore(ZOOM_KEY, currentEmbedZoom);
+    setText("wx-embed-zoom-label", `Z${currentEmbedZoom}`);
+    if (isForecastLayer()) return;
+    if (useLeafletFallback && rainRadarMap) {
+      rainRadarMap.setZoom(currentEmbedZoom);
+    } else {
+      syncWeatherEmbed(activeWeatherLayer, true);
+    }
+  }
 
-            if (
-                rainRadarLayers.length === 0
-            ) {
-                return;
-            }
+  function applyForecastPanelFullscreenState(panel, expanded) {
+    isForecastExpanded = Boolean(expanded);
+    if (!panel) return;
 
-            const previousFrame =
-                currentFrame;
+    if (isForecastExpanded) {
+      panel.style.position = "fixed";
+      panel.style.inset = "0";
+      panel.style.width = "100vw";
+      panel.style.height = "100vh";
+      panel.style.zIndex = "9999";
+      panel.style.padding = "20px";
+    } else {
+      panel.style.position = "";
+      panel.style.inset = "";
+      panel.style.width = "100%";
+      panel.style.height = "100%";
+      panel.style.zIndex = "";
+      panel.style.padding = "12px";
+    }
+  }
 
-            currentFrame++;
+  async function toggleForecastPanelFullscreen() {
+    const panel = document.getElementById("metoffice-forecast-fallback");
+    const host = getEmbedHost();
+    if (!panel) return;
 
-            if (
-                currentFrame >=
-                rainRadarLayers.length
-            ) {
+    const nextState = !isForecastExpanded;
+    applyForecastPanelFullscreenState(panel, nextState);
 
-                currentFrame = 0;
+    try {
+      if (nextState && !document.fullscreenElement && panel.requestFullscreen) {
+        await panel.requestFullscreen();
+      } else if (!nextState && document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch (_) {}
 
-            }
+    if (host) {
+      renderForecastFallbackView(host, buildMetOfficeForecastUrl());
+    }
+  }
 
-            rainRadarLayers[
-                previousFrame
-            ].setOpacity(0);
+  document.addEventListener("fullscreenchange", () => {
+    const panel = document.getElementById("metoffice-forecast-fallback");
+    if (!panel) return;
+    if (!document.fullscreenElement && isForecastExpanded) {
+      applyForecastPanelFullscreenState(panel, false);
+      const host = getEmbedHost();
+      if (host && isForecastLayer()) {
+        renderForecastFallbackView(host, buildMetOfficeForecastUrl());
+      }
+    }
+  });
 
-            rainRadarLayers[
-                currentFrame
-            ].setOpacity(0.65);
+  function renderForecastFallbackView(host, moUrl) {
+    const data = window.latestWeatherData || {};
+    const hourly = data.hourly || {};
+    const daily = data.daily || {};
+    const times = Array.isArray(hourly.time) ? hourly.time : [];
+    const temps = Array.isArray(hourly.temperature_2m) ? hourly.temperature_2m : [];
+    const rain = Array.isArray(hourly.precipitation) ? hourly.precipitation : [];
+    const probs = Array.isArray(hourly.precipitation_probability) ? hourly.precipitation_probability : [];
+    const winds = Array.isArray(hourly.wind_speed_10m) ? hourly.wind_speed_10m : [];
 
-            updateRadarTimeLabel(currentFrame);
+    const maxRows = isForecastExpanded ? 24 : 8;
+    const nowMs = Date.now();
+    const upcomingRows = [];
+    for (let i = 0; i < times.length && upcomingRows.length < maxRows; i++) {
+      const tMs = new Date(times[i]).getTime();
+      if (Number.isFinite(tMs) && tMs >= nowMs - 30 * 60 * 1000) {
+        const dt = new Date(times[i]);
+        const dayPrefix = isForecastExpanded ? `${dt.toLocaleDateString([], { weekday: "short" })} ` : "";
+        const hhmm = `${dayPrefix}${dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+        const tVal = temps[i] != null ? `${Math.round(temps[i])}°C` : "--";
+        const rVal = rain[i] != null ? `${Number(rain[i]).toFixed(1)} mm` : "0.0 mm";
+        const pVal = probs[i] != null ? `${Math.round(probs[i])}%` : "--";
+        const wVal = winds[i] != null ? `${Math.round(winds[i])} mph` : "--";
+        upcomingRows.push(`
+          <div style="display:grid;grid-template-columns:${isForecastExpanded ? "96px" : "64px"} 62px 88px 56px 1fr;gap:8px;padding:6px 8px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.2);border-radius:6px;font-size:12px;align-items:center;">
+            <strong>${escapeHtml(hhmm)}</strong>
+            <span>${escapeHtml(tVal)}</span>
+            <span>🌧 ${escapeHtml(rVal)}</span>
+            <span>${escapeHtml(pVal)}</span>
+            <span>💨 ${escapeHtml(wVal)}</span>
+          </div>`);
+      }
+    }
 
-        }, 450);
+    const dailyMax = Array.isArray(daily.temperature_2m_max) && daily.temperature_2m_max[0] != null
+      ? `${Math.round(daily.temperature_2m_max[0])}°C`
+      : "--";
+    const dailyMin = Array.isArray(daily.temperature_2m_min) && daily.temperature_2m_min[0] != null
+      ? `${Math.round(daily.temperature_2m_min[0])}°C`
+      : "--";
 
-}
+    let panel = document.getElementById("metoffice-forecast-fallback");
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.id = "metoffice-forecast-fallback";
+      panel.style.cssText =
+        "width:100%;height:100%;overflow-y:auto;padding:12px;background:#070d19;color:#f1f5f9;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;";
+      host.appendChild(panel);
+    }
 
-setInterval(
-    loadWeather,
-    60000
-);
+    applyForecastPanelFullscreenState(panel, isForecastExpanded);
 
-setInterval(
-    loadRainViewerLayer,
-    300000
-);
+    const fsLabel = isForecastExpanded ? "✕ Exit Full Screen" : "⛶ Full Screen";
+
+    panel.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:13px;">Forecast · ${escapeHtml(getCoords().label)} · ${escapeHtml(new Date().toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }))}</strong>
+          <div style="font-size:11px;color:#94a3b8;">Today High / Low: ${escapeHtml(dailyMax)} / ${escapeHtml(dailyMin)}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="btn-mo-forecast-fullscreen" style="padding:5px 10px;border-radius:6px;background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.38);font-size:12px;font-weight:600;cursor:pointer;">${fsLabel}</button>
+          <a href="${escapeHtml(moUrl)}" target="_blank" rel="noopener noreferrer" style="padding:5px 10px;border-radius:6px;background:#1e293b;color:#38bdf8;border:1px solid rgba(56,189,248,0.4);font-size:12px;font-weight:600;text-decoration:none;">Open Met Office ↗</a>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px;">
+        ${upcomingRows.length ? upcomingRows.join("") : `<div style="font-size:12px;color:#94a3b8;">Awaiting hourly forecast data...</div>`}
+      </div>`;
+    panel.style.display = "flex";
+
+    const fsBtn = document.getElementById("btn-mo-forecast-fullscreen");
+    if (fsBtn) {
+      fsBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleForecastPanelFullscreen();
+      });
+    }
+  }
+
+  function hideForecastFallbackView() {
+    const panel = document.getElementById("metoffice-forecast-fallback");
+    if (panel) {
+      if (isForecastExpanded) {
+        applyForecastPanelFullscreenState(panel, false);
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      }
+      panel.style.display = "none";
+    }
+  }
+
+  function syncMetOfficeForecastEmbed(host, mapEl, zoomBar) {
+    if (mapEl) mapEl.style.display = "none";
+    if (zoomBar) zoomBar.style.display = "none";
+
+    const ventuskyFrame = document.getElementById("ventusky-weather-frame");
+    if (ventuskyFrame) ventuskyFrame.style.display = "none";
+
+    const moUrl = buildMetOfficeForecastUrl();
+    renderForecastFallbackView(host, moUrl);
+  }
+
+  function hideMetOfficeForecastEmbed() {
+    hideForecastFallbackView();
+  }
+
+  function reportRadarHealth(status, detail) {
+    try {
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
+        window.HOSAC_V2.updateFeedHealth("radar", status, detail);
+      }
+    } catch (_) {}
+  }
+
+  function applyProviderVisibility() {
+    if (isForecastLayer()) return;
+    hideMetOfficeForecastEmbed();
+    const frame = document.getElementById("ventusky-weather-frame");
+    const mapEl = document.getElementById("weather-map");
+    if (usesLiveRadarMap()) {
+      if (frame) frame.style.display = "none";
+      if (pendingFrame && pendingFrame.parentNode) pendingFrame.parentNode.removeChild(pendingFrame);
+      pendingFrame = null;
+      if (mapEl) mapEl.style.display = "block";
+      updateRainRadar(activeWeatherLayer);
+    } else {
+      syncWeatherEmbed(activeWeatherLayer, true);
+    }
+  }
+
+  // Also bound to the iframe "error" event, so it may receive an Event instead of a reason string.
+  function showLeafletFallback(reason) {
+    useLeafletFallback = true;
+    writeStore(PROVIDER_KEY, "leaflet");
+    if (typeof reason === "string") reportRadarHealth("cached", reason);
+    applyProviderVisibility();
+  }
+
+  function toggleRadarProvider() {
+    useLeafletFallback = !useLeafletFallback;
+    writeStore(PROVIDER_KEY, useLeafletFallback ? "leaflet" : "ventusky");
+    reportRadarHealth("live", useLeafletFallback ? "RainViewer radar (manual choice)" : "Ventusky embed (manual choice)");
+    applyProviderVisibility();
+  }
+
+  function makeVentuskyFrame(url) {
+    const frame = document.createElement("iframe");
+    frame.title = "Ventusky Weather Radar & Forecast Map";
+    frame.referrerPolicy = "no-referrer-when-downgrade";
+    frame.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#060b14;";
+    frame.dataset.url = url;
+    frame.src = url;
+    return frame;
+  }
+
+  // Loads the embed. A refresh builds the new frame on top of the old one and only swaps once it has
+  // loaded, so a wall display never flashes blank. If the very first frame never loads, fall back.
+  function loadVentuskyFrame(host, url, force) {
+    const old = document.getElementById("ventusky-weather-frame");
+    if (old && !force && old.dataset.url === url) {
+      old.style.display = "block";
+      return;
+    }
+    if (pendingFrame && !force) return;
+    if (pendingFrame && pendingFrame.parentNode) pendingFrame.parentNode.removeChild(pendingFrame);
+
+    const next = makeVentuskyFrame(url);
+    if (old) next.style.opacity = "0";
+    else next.id = "ventusky-weather-frame";
+    pendingFrame = next;
+
+    let settled = false;
+    let timer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (pendingFrame === next) pendingFrame = null;
+      if (ok) {
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        next.id = "ventusky-weather-frame";
+        next.style.opacity = "1";
+        next.style.display = isForecastLayer() || usesLiveRadarMap() ? "none" : "block";
+        reportRadarHealth(
+          "live",
+          `Ventusky ${activeWeatherLayer} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+        );
+      } else {
+        if (next.parentNode) next.parentNode.removeChild(next);
+        if (!old) {
+          showLeafletFallback("Radar embed did not load — using RainViewer");
+        } else {
+          reportRadarHealth("cached", "Radar refresh failed — showing last frame");
+        }
+      }
+    };
+    timer = setTimeout(() => finish(false), IFRAME_LOAD_TIMEOUT_MS);
+    next.addEventListener("load", () => finish(true));
+    next.addEventListener("error", () => finish(false));
+    host.appendChild(next);
+  }
+
+  function syncWeatherEmbed(layerKey, forceReload) {
+    try {
+      if (layerKey) activeWeatherLayer = normalizeLayer(layerKey);
+      window.activeWeatherLayer = activeWeatherLayer;
+
+      const host = getEmbedHost();
+      const mapEl = document.getElementById("weather-map");
+      if (!host) return;
+
+      ensureZoomButtons(host);
+      const zoomBar = document.getElementById("wx-embed-zoom-controls");
+      // Source switch makes no sense on the Radar tab: it is always the live-only map.
+      const srcBtn = document.getElementById("wx-embed-source-btn");
+      if (srcBtn) srcBtn.style.display = activeWeatherLayer === "radar" ? "none" : "";
+
+      if (isForecastLayer()) {
+        updateRadarLiveBadge();
+        syncMetOfficeForecastEmbed(host, mapEl, zoomBar);
+        return;
+      }
+
+      hideMetOfficeForecastEmbed();
+      if (zoomBar) zoomBar.style.display = "flex";
+      lastEmbedLocKey = locKey();
+      lastRadarAt = Date.now();
+      updateRadarLiveBadge();
+
+      if (usesLiveRadarMap()) {
+        const frame = document.getElementById("ventusky-weather-frame");
+        if (frame) frame.style.display = "none";
+        if (mapEl) mapEl.style.display = "block";
+        updateRainRadar(activeWeatherLayer);
+        return;
+      }
+
+      loadVentuskyFrame(host, buildVentuskyUrl(activeWeatherLayer, currentEmbedZoom), Boolean(forceReload));
+      const frameNow = document.getElementById("ventusky-weather-frame");
+      if (frameNow) frameNow.style.display = "block";
+      if (mapEl) mapEl.style.display = "none";
+    } catch (_) {
+      showLeafletFallback("Radar embed error — using RainViewer");
+    }
+  }
+
+  // Keeps the radar "live" while the dashboard sits unattended.
+  function refreshRadarNow(force) {
+    if (document.hidden && !force) return;
+    lastRadarAt = Date.now();
+    if (isForecastLayer()) {
+      const host = getEmbedHost();
+      if (host) renderForecastFallbackView(host, buildMetOfficeForecastUrl());
+      return;
+    }
+    if (usesLiveRadarMap()) {
+      refreshRainViewerTimestamp().then(() => updateRainRadar(activeWeatherLayer));
+    } else {
+      syncWeatherEmbed(activeWeatherLayer, true);
+    }
+  }
+
+  function getNext2HourRainMetrics(hourly) {
+    if (!hourly || !Array.isArray(hourly.time) || !Array.isArray(hourly.precipitation)) {
+      return { totalMm: 0, maxMm: 0, maxProb: 0, summary: "0.0 mm (2h)" };
+    }
+    const now = Date.now();
+    const probs = Array.isArray(hourly.precipitation_probability) ? hourly.precipitation_probability : [];
+    let totalMm = 0;
+    let maxMm = 0;
+    let maxProb = 0;
+    let count = 0;
+
+    for (let i = 0; i < hourly.time.length && count < 2; i++) {
+      const t = new Date(hourly.time[i]).getTime();
+      if (Number.isFinite(t) && t >= now - 30 * 60 * 1000) {
+        const mm = Number(hourly.precipitation[i] || 0);
+        const prob = Number(probs[i] || 0);
+        totalMm += mm;
+        if (mm > maxMm) maxMm = mm;
+        if (prob > maxProb) maxProb = prob;
+        count++;
+      }
+    }
+
+    return {
+      totalMm,
+      maxMm,
+      maxProb,
+      summary: `${totalMm.toFixed(1)} mm (${Math.round(maxProb)}%)`
+    };
+  }
+
+  function evaluateRainForecast(current, hourly) {
+    const precipNow = Number(current?.precipitation ?? current?.rain ?? 0);
+    const next2h = getNext2HourRainMetrics(hourly);
+
+    if (precipNow >= 2.5 || next2h.maxMm >= 2.5) {
+      return { state: "heavy", label: "Heavy Rain Risk", summary: `${precipNow.toFixed(1)} mm now · ${next2h.summary}` };
+    }
+    if (precipNow > 0 || next2h.totalMm > 0.2 || next2h.maxProb >= 50) {
+      return { state: "showers", label: "Rain / Showers", summary: `${precipNow.toFixed(1)} mm now · ${next2h.summary}` };
+    }
+    return { state: "dry", label: "Dry Outlook", summary: `${precipNow.toFixed(1)} mm now · ${next2h.summary}` };
+  }
+
+  async function refreshRainViewerTimestamp() {
+    try {
+      const res = await fetch("https://api.rainviewer.com/public/weather-maps.json");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const host = data?.host || "https://tilecache.rainviewer.com";
+      const past = data?.radar?.past;
+      const latest = Array.isArray(past) && past.length ? past[past.length - 1] : null;
+      if (latest && latest.path) {
+        latestRainViewerPath = `${host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
+        latestRainViewerTime = Number(latest.time) || 0;
+        if (usesLiveRadarMap()) {
+          const t = latest.time
+            ? new Date(latest.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : "latest";
+          const stale = latestRainViewerTime && Date.now() - latestRainViewerTime * 1000 > RADAR_STALE_MS;
+          reportRadarHealth(stale ? "cached" : "live", `RainViewer live frame ${t}${stale ? " (delayed)" : ""}`);
+        }
+      }
+    } catch (err) {
+      if (usesLiveRadarMap()) {
+        reportRadarHealth(latestRainViewerPath ? "cached" : "offline", `RainViewer: ${err.message || "unreachable"}`);
+      }
+    }
+    updateRadarLiveBadge();
+  }
+
+  function updateRainRadar(layer) {
+    if (layer) activeWeatherLayer = normalizeLayer(layer);
+    const mapEl = document.getElementById("weather-map");
+    if (!mapEl || typeof L === "undefined") return;
+
+    const { lat, lon, label } = getCoords();
+    if (!rainRadarMap) {
+      rainRadarMap = L.map("weather-map", {
+        zoomControl: true,
+        attributionControl: true
+      }).setView([lat, lon], currentEmbedZoom);
+      if (rainRadarMap.attributionControl && typeof rainRadarMap.attributionControl.setPrefix === "function") {
+        rainRadarMap.attributionControl.setPrefix(false);
+      }
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 18,
+        attribution: "&copy; OpenStreetMap contributors"
+      }).addTo(rainRadarMap);
+      rainRadarMap.on("zoomend", () => {
+        const z = clampZoom(rainRadarMap.getZoom());
+        if (z !== currentEmbedZoom) {
+          currentEmbedZoom = z;
+          writeStore(ZOOM_KEY, z);
+          setText("wx-embed-zoom-label", `Z${z}`);
+        }
+      });
+      window.rainRadarMap = rainRadarMap;
+      radarCenterKey = locKey();
+    } else if (radarCenterKey !== locKey()) {
+      // Re-centre only when the location really changed, so the minute-by-minute live
+      // refresh never throws away the user's own pan/zoom.
+      rainRadarMap.setView([lat, lon], currentEmbedZoom);
+      radarCenterKey = locKey();
+    }
+
+    // Pin follows the live location.
+    if (!radarHomeMarker) {
+      radarHomeMarker = L.circleMarker([lat, lon], {
+        radius: 6,
+        color: "#0f172a",
+        weight: 2,
+        fillColor: "#38bdf8",
+        fillOpacity: 1
+      }).addTo(rainRadarMap);
+      if (typeof radarHomeMarker.bindTooltip === "function") radarHomeMarker.bindTooltip(label);
+    } else {
+      radarHomeMarker.setLatLng([lat, lon]);
+      if (typeof radarHomeMarker.setTooltipContent === "function") radarHomeMarker.setTooltipContent(label);
+    }
+
+    // RainViewer's old nowcast URL no longer exists, so only add the overlay once a real frame path is known.
+    if (latestRainViewerPath) {
+      if (!radarTileLayer || currentRadarPath !== latestRainViewerPath) {
+        // Swap to the newest frame without a blank flash: load the new frame invisibly on top,
+        // then fade it in and drop the old one once its tiles are ready.
+        const oldLayer = radarTileLayer;
+        const nextLayer = L.tileLayer(latestRainViewerPath, {
+          opacity: oldLayer ? 0 : 0.72,
+          maxNativeZoom: RAINVIEWER_MAX_NATIVE_ZOOM,
+          maxZoom: 18,
+          attribution: 'Weather data by <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>'
+        });
+        radarTileLayer = nextLayer;
+        currentRadarPath = latestRainViewerPath;
+        if (oldLayer) {
+          let swapped = false;
+          const swap = () => {
+            if (swapped) return;
+            swapped = true;
+            nextLayer.setOpacity(0.72);
+            if (rainRadarMap.hasLayer(oldLayer)) rainRadarMap.removeLayer(oldLayer);
+          };
+          nextLayer.once("load", swap);
+          setTimeout(swap, 8000); // don't wait forever on a slow tile
+        }
+        nextLayer.addTo(rainRadarMap);
+      }
+    } else {
+      refreshRainViewerTimestamp().then(() => {
+        if (latestRainViewerPath && !radarTileLayer) updateRainRadar();
+      });
+    }
+
+    setTimeout(() => {
+      try { rainRadarMap.invalidateSize({ pan: false }); } catch (_) {}
+    }, 150);
+  }
+
+  function renderWeatherFromData(data) {
+    const current = data?.current || {};
+    const hourly = data?.hourly || {};
+    const daily = data?.daily || {};
+
+    const temp = current.temperature_2m;
+    const wind = current.wind_speed_10m;
+    const gusts = current.wind_gusts_10m;
+    const cloud = current.cloud_cover;
+
+    const sunrise = Array.isArray(daily.sunrise) && daily.sunrise[0]
+      ? new Date(daily.sunrise[0]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "--:--";
+    const sunset = Array.isArray(daily.sunset) && daily.sunset[0]
+      ? new Date(daily.sunset[0]).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "--:--";
+
+    const rainEval = evaluateRainForecast(current, hourly);
+    const windSummary = wind != null
+      ? `${Math.round(wind)} mph${gusts != null ? ` (gusts ${Math.round(gusts)})` : ""}`
+      : "-- mph";
+
+    setText("card-wx-temp", temp != null ? `${Math.round(temp)}°C` : "--°C");
+    setText("card-wx-cloud", cloud != null ? `${Math.round(cloud)}%` : "--%");
+    setText("card-wx-sun", `↑ ${sunrise} · ↓ ${sunset}`);
+    setText("card-wx-forecast", `${rainEval.label} · ${windSummary}`);
+    setText("wx-rain-intel-badge", `${rainEval.label} · ${rainEval.summary}`);
+    reportWeatherHealth("live", `${temp != null ? Math.round(temp) + "°C" : "OK"} · ${rainEval.label}`);
+  }
+
+  async function fetchWeatherAndRender() {
+    const { lat, lon } = getCoords();
+    const reqId = ++weatherReqId;
+    const url =
+      `https://api.open-meteo.com/v1/forecast` +
+      `?latitude=${encodeURIComponent(lat)}` +
+      `&longitude=${encodeURIComponent(lon)}` +
+      `&current=temperature_2m,relative_humidity_2m,precipitation,rain,cloud_cover,surface_pressure,wind_speed_10m,wind_gusts_10m,weather_code` +
+      `&hourly=temperature_2m,precipitation,precipitation_probability,wind_speed_10m,weather_code` +
+      `&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset` +
+      `&wind_speed_unit=mph` +
+      `&timezone=auto`;
+
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 15000) : null;
+
+    try {
+      const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (reqId !== weatherReqId) return; // a newer request (new location) superseded this one
+      window.latestWeatherData = data;
+      lastWeatherOkAt = Date.now();
+      renderWeatherFromData(data);
+      if (isForecastLayer()) {
+        const host = getEmbedHost();
+        if (host) renderForecastFallbackView(host, buildMetOfficeForecastUrl());
+      }
+    } catch (err) {
+      if (reqId !== weatherReqId) return;
+      const reason = err && err.name === "AbortError" ? "timed out" : (err.message || "fetch failed");
+      if (window.latestWeatherData) {
+        setText("wx-rain-intel-badge", "Cached");
+        reportWeatherHealth("cached", `Open-Meteo ${reason} — showing last data`);
+      } else {
+        const msg = `Weather error (${reason})`;
+        setText("card-wx-forecast", msg);
+        setText("wx-rain-intel-badge", "Offline");
+        reportWeatherHealth("offline", msg);
+      }
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  function syncActiveLayerPill(layer) {
+    const key = normalizeLayer(layer);
+    document.querySelectorAll("[data-wx-layer]").forEach((btn) => {
+      const isMatch = normalizeLayer(btn.getAttribute("data-wx-layer")) === key;
+      btn.classList.toggle("active", isMatch);
+      btn.classList.toggle("is-active", isMatch);
+      btn.setAttribute("aria-pressed", isMatch ? "true" : "false");
+    });
+  }
+
+  function setActiveLayer(layer) {
+    activeWeatherLayer = normalizeLayer(layer);
+    writeStore(LAYER_KEY, activeWeatherLayer);
+    syncActiveLayerPill(activeWeatherLayer);
+    syncWeatherEmbed(activeWeatherLayer, true);
+  }
+
+  function bindWeatherControls() {
+    document.querySelectorAll("[data-wx-layer]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setActiveLayer(btn.getAttribute("data-wx-layer") || "radar");
+      });
+    });
+  }
+
+  window.getNext2HourRainMetrics = getNext2HourRainMetrics;
+  window.evaluateRainForecast = evaluateRainForecast;
+  window.updateRainRadar = updateRainRadar;
+  window.fetchWeatherAndRender = fetchWeatherAndRender;
+  window.setWeatherEmbedZoom = setWeatherEmbedZoom;
+  window.toggleForecastPanelFullscreen = toggleForecastPanelFullscreen;
+  window.useLeafletWeatherFallback = showLeafletFallback;
+  window.setWeatherLayer = setActiveLayer;
+  window.refreshWeatherRadar = () => refreshRadarNow(true);
+  window.buildMetOfficeForecastUrl = buildMetOfficeForecastUrl;
+
+  let locTimer = null;
+
+  function onLocationUpdated() {
+    clearTimeout(locTimer);
+    locTimer = setTimeout(() => {
+      fetchWeatherAndRender();
+      // Re-centre the radar / pin / forecast link only when the place really changed.
+      if (isForecastLayer() || locKey() !== lastEmbedLocKey) {
+        syncWeatherEmbed(activeWeatherLayer, true);
+      }
+    }, 400);
+  }
+
+  function initWeather() {
+    bindWeatherControls();
+    syncActiveLayerPill(activeWeatherLayer);
+    fetchWeatherAndRender();
+    refreshRainViewerTimestamp().then(() => {
+      if (usesLiveRadarMap()) updateRainRadar(activeWeatherLayer);
+    });
+    syncWeatherEmbed(activeWeatherLayer, true);
+
+    // Live radar: look for a newer frame every minute; refresh the "x min ago" text every 30 s.
+    if (radarLiveTimer) clearInterval(radarLiveTimer);
+    radarLiveTimer = setInterval(() => pollLiveRadar(false), RADAR_LIVE_POLL_MS);
+    if (radarBadgeTimer) clearInterval(radarBadgeTimer);
+    radarBadgeTimer = setInterval(updateRadarLiveBadge, 30 * 1000);
+
+    window.addEventListener("hosac:location-updated", onLocationUpdated);
+
+    if (weatherTimer) clearInterval(weatherTimer);
+    weatherTimer = setInterval(fetchWeatherAndRender, WEATHER_REFRESH_MS);
+
+    if (radarTimer) clearInterval(radarTimer);
+    radarTimer = setInterval(() => refreshRadarNow(false), RADAR_REFRESH_MS);
+
+    // A tablet that slept in the background catches up as soon as the screen wakes.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) return;
+      if (Date.now() - lastWeatherOkAt > WEATHER_REFRESH_MS) fetchWeatherAndRender();
+      if (usesLiveRadarMap()) pollLiveRadar(true);
+      else if (Date.now() - lastRadarAt > RADAR_REFRESH_MS) refreshRadarNow(true);
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initWeather);
+  } else {
+    initWeather();
+  }
+})();

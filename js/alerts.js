@@ -1,605 +1,1275 @@
-/* ==========================================================
-   HOSAC ALERT MANAGER (PRODUCTION MULTI-SOURCE FRAMEWORK)
-   ========================================================== */
-
-const ALERT_CONFIG = Object.freeze({
-	pollIntervalMs: 60000,
-	bannerRotateIntervalMs: 5000,
-	floodRadiusKm: 25,
-	weatherRadiusKm: 50,
-	aircraftAlertRadiusKm: 100,
-	metOfficeProxyUrl: "https://hosac-metoffice-warnings.andrew-froggatt01.workers.dev/"
-});
-
-const ALERT_PRIORITIES = Object.freeze({
-	AIRCRAFT_EMERGENCY: 100,
-	UAV_ALERT: 95,
-	FLOOD_SEVERE: 90,
-	WEATHER_RED: 80,
-	WEATHER_AMBER: 70,
-	FLOOD_WARNING: 60,
-	WEATHER_YELLOW: 50,
-	INFO: 10
-});
-
-let activeAlerts = [];
-let bannerRotationIndex = 0;
-let bannerRotationTimer = null;
-const alertProviders = new Map();
-
-/* ==========================================================
-   GEOSPATIAL, DISTANCE & FORMATTING HELPERS
-   ========================================================== */
-
-function getHosacPosition() {
-	if (
-		typeof currentLat === "number" &&
-		typeof currentLon === "number" &&
-		!Number.isNaN(currentLat) &&
-		!Number.isNaN(currentLon)
-	) {
-		return { lat: currentLat, lon: currentLon };
-	}
-	return null;
-}
-
-function calculateDistanceKm(lat1, lon1, lat2, lon2) {
-	if ([lat1, lon1, lat2, lon2].some(v => typeof v !== "number" || Number.isNaN(v))) {
-		return null;
-	}
-	const toRad = deg => (deg * Math.PI) / 180;
-	const earthRadiusKm = 6371;
-	const dLat = toRad(lat2 - lat1);
-	const dLon = toRad(lon2 - lon1);
-	const h =
-		Math.sin(dLat / 2) ** 2 +
-		Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-	return earthRadiusKm * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-}
-
-function formatDistanceText(distanceKm) {
-	if (typeof distanceKm !== "number" || Number.isNaN(distanceKm)) {
-		return null;
-	}
-	return distanceKm < 10 ? `${distanceKm.toFixed(1)} km` : `${Math.round(distanceKm)} km`;
-}
-
-function formatTimeHHMM(value) {
-	if (!value) return "N/A";
-	const date = new Date(value);
-	if (Number.isNaN(date.getTime())) return String(value);
-	return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-}
-
-function cleanText(candidates, fallback = "Unknown") {
-	for (const val of candidates) {
-		if (typeof val === "string" && val.trim() && val.trim().toLowerCase() !== "unknown") {
-			return val.trim();
-		}
-	}
-	return fallback;
-}
-
-function pointInRing(lon, lat, ring) {
-	let inside = false;
-	for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-		const xi = ring[i][0], yi = ring[i][1];
-		const xj = ring[j][0], yj = ring[j][1];
-		const crosses = ((yi > lat) !== (yj > lat)) &&
-			(lon < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi);
-		if (crosses) inside = !inside;
-	}
-	return inside;
-}
-
-function pointInGeoJson(lat, lon, geometry) {
-	if (!geometry) return false;
-	if (geometry.type === "Polygon") {
-		const rings = geometry.coordinates || [];
-		if (!rings.length || !pointInRing(lon, lat, rings[0])) return false;
-		return !rings.slice(1).some(hole => pointInRing(lon, lat, hole));
-	}
-	if (geometry.type === "MultiPolygon") {
-		return (geometry.coordinates || []).some(poly =>
-			pointInGeoJson(lat, lon, { type: "Polygon", coordinates: poly })
-		);
-	}
-	return false;
-}
-
-function minDistanceToGeometryKm(lat, lon, geometry) {
-	if (pointInGeoJson(lat, lon, geometry)) return 0;
-
-	let minKm = Number.POSITIVE_INFINITY;
-	const walkCoords = node => {
-		if (!Array.isArray(node)) return;
-		if (typeof node[0] === "number" && typeof node[1] === "number") {
-			const d = calculateDistanceKm(lat, lon, node[1], node[0]);
-			if (typeof d === "number" && d < minKm) minKm = d;
-		} else {
-			node.forEach(walkCoords);
-		}
-	};
-	walkCoords(geometry?.coordinates);
-	return Number.isFinite(minKm) ? minKm : null;
-}
-
-/* ==========================================================
-   ALERT STORE, SORTING & BANNER ROTATION
-   ========================================================== */
-
-function compareAlerts(a, b) {
-	if (b.priority !== a.priority) return b.priority - a.priority;
-
-	const distA = typeof a.distanceKm === "number" ? a.distanceKm : Number.POSITIVE_INFINITY;
-	const distB = typeof b.distanceKm === "number" ? b.distanceKm : Number.POSITIVE_INFINITY;
-	if (distA !== distB) return distA - distB;
-
-	return (b.updatedTimestamp || 0) - (a.updatedTimestamp || 0);
-}
-
-function setSourceAlerts(source, alerts) {
-	const remaining = activeAlerts.filter(alert => alert.source !== source);
-	activeAlerts = [...remaining, ...alerts].sort(compareAlerts);
-	bannerRotationIndex = 0;
-	syncBannerRotation();
-	updateAlertBanner();
-}
-
-function clearSourceAlerts(source) {
-	setSourceAlerts(source, []);
-}
-
-function stopBannerRotation() {
-	if (bannerRotationTimer) {
-		clearInterval(bannerRotationTimer);
-		bannerRotationTimer = null;
-	}
-	bannerRotationIndex = 0;
-}
-
-function syncBannerRotation() {
-	if (activeAlerts.length > 1 && !bannerRotationTimer) {
-		bannerRotationTimer = setInterval(() => {
-			if (activeAlerts.length <= 1) {
-				stopBannerRotation();
-				return;
-			}
-			bannerRotationIndex = (bannerRotationIndex + 1) % activeAlerts.length;
-			updateAlertBanner();
-		}, ALERT_CONFIG.bannerRotateIntervalMs);
-	} else if (activeAlerts.length <= 1) {
-		stopBannerRotation();
-	}
-}
-
-function updateAlertBanner() {
-	const banner = document.getElementById("alert-banner");
-	if (!banner) return;
-
-	banner.className = "alert-banner";
-
-	if (activeAlerts.length === 0) {
-		banner.textContent = "✅ HOSAC STATUS NORMAL";
-		return;
-	}
-
-	const idx = bannerRotationIndex % activeAlerts.length;
-	const alert = activeAlerts[idx];
-	const counter = activeAlerts.length > 1 ? ` [${idx + 1}/${activeAlerts.length}]` : "";
-
-	banner.textContent = `${alert.bannerText}${counter}`;
-	if (alert.className) {
-		banner.classList.add(alert.className);
-	}
-}
-
-/* ==========================================================
-   LOCAL PANEL RENDERER
-   ========================================================== */
-
-function renderAlertCard(alert) {
-	const blocks = [
-		`<strong>${alert.icon} ${alert.title}</strong>`,
-		`<strong>Area:</strong><br>${alert.area}`
-	];
-
-	if (alert.distance) {
-		blocks.push(`<strong>Distance:</strong><br>${alert.distance}`);
-	}
-	if (alert.context) {
-		blocks.push(`<strong>Context:</strong><br>${alert.context}`);
-	}
-	if (alert.lastUpdated) {
-		blocks.push(`<strong>Last Updated:</strong><br>${alert.lastUpdated}`);
-	}
-
-	blocks.push(`<strong>Message:</strong><br>${alert.message}`);
-	blocks.push(`<strong>Severity:</strong><br>${alert.severityLabel}`);
-
-	return `<div class="alert-entry alert-source-${alert.source}">${blocks.join("<br><br>")}</div>`;
-}
-
-function updateLocalAlertsPanel(html) {
-	const panel = document.getElementById("local-alert-content");
-	if (!panel) return;
-	panel.innerHTML = html;
-}
-
-function renderCombinedLocalPanel(pos) {
-	if (!pos) {
-		updateLocalAlertsPanel(`
-			<div class="alert-entry">
-				<strong>📍 GPS Position Unavailable</strong><br>
-				Waiting for live GPS coordinates from HOSAC location module.
-			</div>
-		`);
-		return;
-	}
-
-	const floodAlerts = activeAlerts.filter(a => a.source === "flood");
-	const otherAlerts = activeAlerts.filter(a => a.source !== "flood");
-	const sections = [];
-
-	if (otherAlerts.length > 0) {
-		sections.push(otherAlerts.map(renderAlertCard).join("<hr>"));
-	}
-
-	if (floodAlerts.length > 0) {
-		sections.push(floodAlerts.map(renderAlertCard).join("<hr>"));
-	} else {
-		sections.push(`
-			<div class="alert-entry">
-				<strong>✅ No Flood Alerts Within ${ALERT_CONFIG.floodRadiusKm} km</strong>
-			</div>
-		`);
-	}
-
-	updateLocalAlertsPanel(sections.join("<hr>"));
-}
-
-/* ==========================================================
-   PROVIDER REGISTRATION & REFRESH ORCHESTRATION
-   ========================================================== */
-
-function registerAlertProvider(provider) {
-	alertProviders.set(provider.name, provider);
-}
-
-async function refreshAlerts() {
-	const pos = getHosacPosition();
-
-	for (const provider of alertProviders.values()) {
-		try {
-			await provider.check(pos);
-		} catch (err) {
-			console.error(`[Alerts] Provider "${provider.name}" failed:`, err);
-		}
-	}
-
-	renderCombinedLocalPanel(pos);
-}
-
-/* ==========================================================
-   1. ENVIRONMENT AGENCY FLOOD PROVIDER
-   ========================================================== */
-
-registerAlertProvider({
-	name: "flood",
-	async check(pos) {
-		if (!pos) {
-			clearSourceAlerts("flood");
-			return;
-		}
-
-		const url = `https://environment.data.gov.uk/flood-monitoring/id/floods?lat=${encodeURIComponent(pos.lat)}&long=${encodeURIComponent(pos.lon)}&dist=${ALERT_CONFIG.floodRadiusKm}`;
-		const response = await fetch(url);
-		if (!response.ok) throw new Error(`Flood API HTTP ${response.status}`);
-
-		const data = await response.json();
-		const items = Array.isArray(data.items) ? data.items : [];
-
-		const alerts = items
-			.map(flood => {
-				const isSevere = flood.severityLevel === 1;
-				const title = cleanText([flood.severity], "Flood Warning");
-				const area = cleanText([
-					flood.description,
-					flood.floodArea?.description,
-					flood.floodArea?.label,
-					flood.eaAreaName
-				]);
-
-				const fLat = flood.floodArea?.lat ?? flood.lat;
-				const fLon = flood.floodArea?.long ?? flood.long;
-				const distanceKm = calculateDistanceKm(pos.lat, pos.lon, fLat, fLon);
-				const distance = formatDistanceText(distanceKm);
-
-				const rawUpdated =
-					flood.timeMessageChanged ||
-					flood.timeSeverityChanged ||
-					flood.messageChanged ||
-					null;
-				const parsedTime = rawUpdated ? new Date(rawUpdated).getTime() : 0;
-				const updatedTimestamp = Number.isNaN(parsedTime) ? 0 : parsedTime;
-
-				const priority = isSevere
-					? ALERT_PRIORITIES.FLOOD_SEVERE
-					: ALERT_PRIORITIES.FLOOD_WARNING;
-				const className = isSevere ? "alert-emergency" : "alert-flood";
-				const distSuffix = distance ? ` | ${distance}` : "";
-
-				return {
-					source: "flood",
-					icon: "🌊",
-					title,
-					area,
-					distance,
-					distanceKm,
-					context: cleanText([flood.eaAreaName], "Environment Agency"),
-					message: cleanText([flood.message], "No further information"),
-					severityLabel: String(flood.severityLevel ?? "N/A"),
-					lastUpdated: formatTimeHHMM(rawUpdated),
-					updatedTimestamp,
-					priority,
-					className,
-					bannerText: `🌊 ${title} | ${area}${distSuffix}`
-				};
-			})
-			.sort(compareAlerts);
-
-		setSourceAlerts("flood", alerts);
-	}
-});
-
-/* ==========================================================
-   2. MET OFFICE NSWWS WEATHER WARNING PROVIDER
-   ========================================================== */
-
-registerAlertProvider({
-	name: "metoffice",
-	async check(pos) {
-		if (!pos || !ALERT_CONFIG.metOfficeProxyUrl) {
-			clearSourceAlerts("metoffice");
-			return;
-		}
-
-		const response = await fetch(ALERT_CONFIG.metOfficeProxyUrl);
-		if (!response.ok) throw new Error(`Met Office feed HTTP ${response.status}`);
-
-		const geojson = await response.json();
-		const features = Array.isArray(geojson.features) ? geojson.features : [];
-		const nowMs = Date.now();
-
-		const alerts = features
-			.map(feature => {
-				const props = feature.properties || {};
-				const status = String(props.warningStatus || "ISSUED").toUpperCase();
-				if (status === "EXPIRED" || status === "CANCELLED") return null;
-
-				if (props.validToDate) {
-					const expiresMs = new Date(props.validToDate).getTime();
-					if (!Number.isNaN(expiresMs) && expiresMs < nowMs) return null;
-				}
-
-				const geom = feature.geometry;
-				const distanceKm = minDistanceToGeometryKm(pos.lat, pos.lon, geom);
-				const insidePolygon = pointInGeoJson(pos.lat, pos.lon, geom);
-				const withinRadius = typeof distanceKm === "number" && distanceKm <= ALERT_CONFIG.weatherRadiusKm;
-
-				if (!insidePolygon && !withinRadius) return null;
-
-				const level = String(props.warningLevel || "YELLOW").toUpperCase();
-				const hazard = Array.isArray(props.weatherType) && props.weatherType.length
-					? props.weatherType
-						.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-						.join(" & ")
-					: "Weather";
-
-				const levelMeta = {
-					RED: {
-						icon: "🔴",
-						word: "Red",
-						priority: ALERT_PRIORITIES.WEATHER_RED,
-						className: "alert-emergency"
-					},
-					AMBER: {
-						icon: "🟠",
-						word: "Amber",
-						priority: ALERT_PRIORITIES.WEATHER_AMBER,
-						className: "alert-weather-amber"
-					},
-					YELLOW: {
-						icon: "🟡",
-						word: "Yellow",
-						priority: ALERT_PRIORITIES.WEATHER_YELLOW,
-						className: "alert-weather-yellow"
-					}
-				}[level] || {
-					icon: "🟡",
-					word: "Yellow",
-					priority: ALERT_PRIORITIES.WEATHER_YELLOW,
-					className: "alert-weather-yellow"
-				};
-
-				const title = `${levelMeta.word} ${hazard} Warning`;
-				const regions = Array.isArray(props.affectedAreas)
-					? props.affectedAreas
-						.flatMap(areaObj => (Array.isArray(areaObj.subRegions) && areaObj.subRegions.length
-							? areaObj.subRegions
-							: [areaObj.regionName]))
-						.filter(Boolean)
-					: [];
-				const area = cleanText([regions.join(", "), props.warningHeadline], "Local Warning Area");
-				const distance = formatDistanceText(distanceKm);
-				const validStr = props.validFromDate && props.validToDate
-					? `Valid ${formatTimeHHMM(props.validFromDate)}–${formatTimeHHMM(props.validToDate)}`
-					: null;
-				const context = ["Met Office", validStr].filter(Boolean).join(" • ");
-
-				const rawUpdated = props.modifiedDate || props.issuedDate || null;
-				const parsedTime = rawUpdated ? new Date(rawUpdated).getTime() : 0;
-				const distSuffix = distance ? ` | ${distance}` : "";
-
-				return {
-					source: "metoffice",
-					icon: levelMeta.icon,
-					title,
-					area,
-					distance,
-					distanceKm,
-					context,
-					message: cleanText([props.warningHeadline, props.description], "Severe weather warning in force."),
-					severityLabel: levelMeta.word,
-					lastUpdated: formatTimeHHMM(rawUpdated),
-					updatedTimestamp: Number.isNaN(parsedTime) ? 0 : parsedTime,
-					priority: levelMeta.priority,
-					className: levelMeta.className,
-					bannerText: `${levelMeta.icon} ${title} | ${area}${distSuffix}`
-				};
-			})
-			.filter(Boolean)
-			.sort(compareAlerts);
-
-		setSourceAlerts("metoffice", alerts);
-	}
-});
-
-/* ==========================================================
-   3. AIRCRAFT EMERGENCIES & UAV PROVIDER (EXISTING FEED)
-   ========================================================== */
-
-function getExistingAircraftList() {
-	const candidates = [
-		window.aircraftData,
-		window.trackedAircraft,
-		window.aircraftList,
-		typeof window.getTrackedAircraft === "function" ? window.getTrackedAircraft() : null
-	];
-
-	for (const list of candidates) {
-		if (Array.isArray(list)) return list;
-	}
-	return [];
-}
-
-function classifyAircraftAlert(ac) {
-	const squawk = String(ac.squawk || ac.transponder || ac.code || "").trim();
-	const emergencyFlag = Boolean(
-		ac.emergency ||
-		ac.isEmergency ||
-		ac.emergencyFlag ||
-		(ac.flags && ac.flags.emergency)
-	);
-	const militaryEmergency = Boolean(
-		(ac.military || ac.isMilitary || ac.mil) &&
-		(emergencyFlag || ["7500", "7600", "7700"].includes(squawk))
-	);
-
-	if (["7500", "7600", "7700"].includes(squawk) || emergencyFlag || militaryEmergency) {
-		const reason = squawk
-			? `Squawk ${squawk}`
-			: militaryEmergency
-				? "Military Emergency"
-				: "Emergency Flag";
-		return {
-			kind: "emergency",
-			icon: "🚨",
-			title: militaryEmergency ? `Military Aircraft Emergency (${reason})` : `Aircraft Emergency (${reason})`,
-			priority: ALERT_PRIORITIES.AIRCRAFT_EMERGENCY,
-			className: "alert-emergency",
-			severityLabel: militaryEmergency ? "Military Emergency" : reason
-		};
-	}
-
-	const category = String(ac.category || ac.emitterCategory || "").toUpperCase();
-	const isUav =
-		category === "B6" ||
-		(typeof window.isUavAircraft === "function" && window.isUavAircraft(ac)) ||
-		Boolean(ac.isUav || ac.uav);
-
-	if (isUav) {
-		return {
-			kind: "uav",
-			icon: "🛸",
-			title: "UAV Activity Alert",
-			priority: ALERT_PRIORITIES.UAV_ALERT,
-			className: "alert-uav",
-			severityLabel: "UAV (B6)"
-		};
-	}
-
-	return null;
-}
-
-registerAlertProvider({
-	name: "aircraft",
-	async check(pos) {
-		if (!pos) {
-			clearSourceAlerts("aircraft");
-			return;
-		}
-
-		const list = getExistingAircraftList();
-		const alerts = list
-			.map(ac => {
-				if (!ac) return null;
-				const classification = classifyAircraftAlert(ac);
-				if (!classification) return null;
-
-				const acLat = ac.lat ?? ac.latitude ?? ac.position?.lat;
-				const acLon = ac.lon ?? ac.lng ?? ac.longitude ?? ac.position?.lon;
-				const distanceKm = calculateDistanceKm(pos.lat, pos.lon, acLat, acLon);
-
-				if (typeof distanceKm === "number" && distanceKm > ALERT_CONFIG.aircraftAlertRadiusKm) {
-					return null;
-				}
-
-				const callsign = cleanText([ac.flight, ac.callsign, ac.registration, ac.hex, ac.icao24], "Unknown Aircraft");
-				const altText = typeof ac.alt_baro === "number"
-					? `${Math.round(ac.alt_baro)} ft`
-					: typeof ac.altitude === "number"
-						? `${Math.round(ac.altitude)} ft`
-						: null;
-				const squawkText = ac.squawk ? `Squawk ${ac.squawk}` : null;
-				const distance = formatDistanceText(distanceKm);
-				const context = [callsign, altText, squawkText].filter(Boolean).join(" • ");
-				const rawUpdated = ac.lastSeen || ac.seen_pos || ac.timestamp || Date.now();
-				const parsedTime = typeof rawUpdated === "number" ? rawUpdated : new Date(rawUpdated).getTime();
-				const distSuffix = distance ? ` | ${distance}` : "";
-
-				return {
-					source: "aircraft",
-					icon: classification.icon,
-					title: classification.title,
-					area: callsign,
-					distance,
-					distanceKm,
-					context,
-					message: cleanText(
-						[ac.alertMessage, ac.notes, `${classification.title} involving ${callsign}`],
-						`${classification.title} involving ${callsign}`
-					),
-					severityLabel: classification.severityLabel,
-					lastUpdated: formatTimeHHMM(rawUpdated),
-					updatedTimestamp: Number.isNaN(parsedTime) ? Date.now() : parsedTime,
-					priority: classification.priority,
-					className: classification.className,
-					bannerText: `${classification.icon} ${classification.title} | ${callsign}${distSuffix}`
-				};
-			})
-			.filter(Boolean)
-			.sort(compareAlerts);
-
-		setSourceAlerts("aircraft", alerts);
-	}
-});
-
-/* ==========================================================
-   INITIALIZATION
-   ========================================================== */
-
-document.addEventListener("DOMContentLoaded", () => {
-	refreshAlerts();
-	setInterval(refreshAlerts, ALERT_CONFIG.pollIntervalMs);
-});
+(function () {
+  "use strict";
+
+  const MET_OFFICE_WORKER_URL = "https://hosac-metoffice-warnings.andrew-froggatt01.workers.dev";
+  const ALERT_HISTORY_KEY = "hosac_alert_history_v1";
+  const UAV_LOG_KEY = "hosac_uav_sightings_v1";
+  const EMERGENCY_INCIDENTS_KEY = "hosac_emergency_incidents_v1";
+  const LAST_COORDS_KEY = "hosac_last_known_coords_v1";
+  const MET_HISTORY_PURGED_KEY = "hosac_met_history_purged_v1";
+  const ALERT_POLL_MS = 60 * 1000;
+
+  // Default radii in km around active GPS location (overridden dynamically by HOSAC_V2 settings)
+  const DEFAULT_FLOOD_RADIUS_KM = 12;
+  const DEFAULT_CIRCLE_RADIUS_KM = 80;
+  const DEFAULT_WEATHER_WARNING_RADIUS_KM = 30;
+
+  const EMERGENCY_SQUAWKS = {
+    "7700": "General Emergency (7700)",
+    "7600": "Radio / Comms Failure (7600)",
+    "7500": "Unlawful Interference (7500)",
+    "7400": "Unmanned Aircraft Lost Link (7400)"
+  };
+
+  let floodAlerts = [];
+  let metOfficeAlerts = [];
+  let aircraftAlerts = [];
+  let uavAlerts = [];
+  let alertPollTimer = null;
+  let lastAlertSig = "";
+
+  function setText(id, val) {
+    const el = document.getElementById(id);
+    if (el && val != null) {
+      el.textContent = String(val);
+    }
+  }
+
+  function saveLastKnownCoords(lat, lon, name) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    try {
+      localStorage.setItem(
+        LAST_COORDS_KEY,
+        JSON.stringify({ lat, lon, name: name || "", updatedAt: Date.now() })
+      );
+    } catch (_) {}
+  }
+
+  function loadLastKnownCoords() {
+    try {
+      const raw = localStorage.getItem(LAST_COORDS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (Number.isFinite(Number(parsed?.lat)) && Number.isFinite(Number(parsed?.lon))) {
+        return {
+          lat: Number(parsed.lat),
+          lon: Number(parsed.lon),
+          name: String(parsed.name || "")
+        };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function getFloodRadiusKm() {
+    const candidates = [
+      window.HOSAC_V2 && window.HOSAC_V2.floodRadiusKm,
+      window.floodRadiusKm
+    ];
+    for (const c of candidates) {
+      const n = Number(c);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return DEFAULT_FLOOD_RADIUS_KM;
+  }
+
+  // The emergency circle follows the aircraft tracking range, so alerts and the aircraft cards agree.
+  function getCircleRadiusKm() {
+    const candidates = [
+      window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm,
+      window.aircraftTrackingRadiusKm,
+      window.HOSAC_V2 && window.HOSAC_V2.circleRadiusKm,
+      window.aircraftRangeKm,
+      window.radarRangeKm
+    ];
+    for (const c of candidates) {
+      const n = Number(c);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return DEFAULT_CIRCLE_RADIUS_KM;
+  }
+
+  function getWeatherWarningRadiusKm() {
+    const candidates = [
+      window.HOSAC_V2 && window.HOSAC_V2.weatherWarningRadiusKm,
+      window.weatherWarningRadiusKm
+    ];
+    for (const c of candidates) {
+      const n = Number(c);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return DEFAULT_WEATHER_WARNING_RADIUS_KM;
+  }
+
+  function getActiveCoords() {
+    if (
+      window.currentLocation &&
+      Number.isFinite(Number(window.currentLocation.lat)) &&
+      Number.isFinite(Number(window.currentLocation.lon))
+    ) {
+      const lat = Number(window.currentLocation.lat);
+      const lon = Number(window.currentLocation.lon);
+      saveLastKnownCoords(lat, lon, window.currentLocation.name || "");
+      return { lat, lon, hasLiveFix: true };
+    }
+
+    let lat = typeof window.currentLat !== "undefined" ? Number(window.currentLat) : NaN;
+    let lon = typeof window.currentLon !== "undefined" ? Number(window.currentLon) : NaN;
+
+    try {
+      if (!Number.isFinite(lat) && typeof currentLat !== "undefined") lat = Number(currentLat);
+      if (!Number.isFinite(lon) && typeof currentLon !== "undefined") lon = Number(currentLon);
+    } catch (_) {}
+
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      saveLastKnownCoords(lat, lon, "");
+      return { lat, lon, hasLiveFix: true };
+    }
+
+    const cached = loadLastKnownCoords();
+    if (cached) {
+      return { lat: cached.lat, lon: cached.lon, hasLiveFix: false };
+    }
+
+    return { lat: 51.725, lon: -2.533, hasLiveFix: false };
+  }
+
+  function getLocationLabel() {
+    const locObj = window.currentLocation && typeof window.currentLocation === "object"
+      ? window.currentLocation
+      : null;
+
+    const cached = loadLastKnownCoords();
+    const candidates = [
+      locObj && locObj.name,
+      locObj && locObj.label,
+      locObj && locObj.town,
+      locObj && locObj.locality,
+      window.currentLocationName,
+      document.getElementById("hdr-location-name")?.textContent,
+      cached && cached.name
+    ];
+
+    for (const c of candidates) {
+      const cleaned = String(c || "").trim();
+      if (cleaned && !/^(unknown|loading|locating|gps)/i.test(cleaned)) {
+        return cleaned;
+      }
+    }
+
+    const { lat, lon } = getActiveCoords();
+    return `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+  }
+
+  function buildIncidentSummary(headline, furtherDetails, whatToExpect) {
+    const h = String(headline || "").trim();
+    if (h) return h;
+
+    const details = String(furtherDetails || "").trim();
+    if (details) {
+      const firstSentence = details.split(/(?<=[.!?])\s+/)[0];
+      return firstSentence.length > 180 ? `${firstSentence.slice(0, 177).trim()}…` : firstSentence;
+    }
+
+    if (Array.isArray(whatToExpect) && whatToExpect.length) {
+      const firstExpect = String(whatToExpect[0] || "").trim();
+      return firstExpect.length > 180 ? `${firstExpect.slice(0, 177).trim()}…` : firstExpect;
+    }
+
+    return "";
+  }
+
+  function haversineKm(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function formatRange(lat1, lon1, lat2, lon2) {
+    const nLat = Number(lat2);
+    const nLon = Number(lon2);
+    if (!Number.isFinite(nLat) || !Number.isFinite(nLon)) {
+      return { km: null, text: "Range N/A" };
+    }
+    const km = haversineKm(lat1, lon1, nLat, nLon);
+    const mi = km * 0.621371;
+    return { km, text: `${km.toFixed(1)} km (${mi.toFixed(1)} mi)` };
+  }
+
+  function loadAlertHistoryRaw() {
+    try {
+      const raw = localStorage.getItem(ALERT_HISTORY_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveAlertHistoryRaw(list) {
+    try {
+      localStorage.setItem(ALERT_HISTORY_KEY, JSON.stringify(list.slice(0, 150)));
+    } catch (_) {}
+  }
+
+  function purgeInitialMetHistoryOnce() {
+    try {
+      if (localStorage.getItem(MET_HISTORY_PURGED_KEY) === "1") return;
+      const current = loadAlertHistoryRaw();
+      const filtered = current.filter((item) => {
+        const cat = String(item.category || "").toLowerCase();
+        return !cat.includes("met") && !cat.includes("weather");
+      });
+      saveAlertHistoryRaw(filtered);
+      localStorage.setItem(MET_HISTORY_PURGED_KEY, "1");
+    } catch (_) {}
+  }
+
+  function getAlertHistory() {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    return loadAlertHistoryRaw().filter((item) => {
+      const ts = new Date(item.timestamp || 0).getTime();
+      return !Number.isFinite(ts) || ts >= cutoff;
+    });
+  }
+
+  function syncAlertHistory(newItems) {
+    const existing = getAlertHistory();
+    const seen = new Set(existing.map((x) => x.id));
+    const merged = existing.slice();
+
+    for (const item of newItems || []) {
+      const id = item.id || `${item.category}-${item.title}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        merged.unshift({
+          id,
+          category: item.category || "Alert",
+          title: item.title || "Alert",
+          summary: item.summary || "",
+          timestamp: item.timestamp || new Date().toISOString()
+        });
+      }
+    }
+
+    saveAlertHistoryRaw(merged);
+    window.alertHistory = merged;
+    return merged;
+  }
+
+  function clearAlertHistory(category) {
+    const cat = String(category || "all").toLowerCase();
+    const current = loadAlertHistoryRaw();
+
+    const remaining = current.filter((h) => {
+      const hCat = String(h.category || "").toLowerCase();
+      if (cat === "all") return false;
+      if (cat === "flood") return !hCat.includes("flood");
+      if (cat === "weather") return !hCat.includes("met") && !hCat.includes("weather");
+      if (cat === "aircraft") return !hCat.includes("aircraft") && !hCat.includes("ac");
+      if (cat === "uav") return !hCat.includes("uav");
+      return true;
+    });
+
+    saveAlertHistoryRaw(remaining);
+    window.alertHistory = remaining;
+
+    if (cat === "aircraft" || cat === "all") {
+      markAllEmergencyIncidentsReviewed();
+    }
+
+    renderAllAlerts();
+    if (window.HOSAC_V2 && typeof window.HOSAC_V2.rerenderActiveOverlay === "function") {
+      window.HOSAC_V2.rerenderActiveOverlay();
+    }
+  }
+
+  function loadEmergencyIncidents() {
+    try {
+      const raw = localStorage.getItem(EMERGENCY_INCIDENTS_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveEmergencyIncidents(list) {
+    try {
+      localStorage.setItem(EMERGENCY_INCIDENTS_KEY, JSON.stringify(list.slice(0, 50)));
+    } catch (_) {}
+    window.emergencyIncidentsLog = list;
+  }
+
+  function recordEmergencyPoint(entry, statusOverride) {
+    const list = loadEmergencyIncidents();
+    const nowIso = new Date().toISOString();
+    const normCallsign = String(entry.callsign || "").trim().toUpperCase();
+    const normHex = String(entry.hex || "").trim().toUpperCase();
+    const incidentId = `${normCallsign || normHex || "AC"}-${entry.squawk || "EMG"}`;
+
+    let idx = list.findIndex((item) => item.id === incidentId);
+    if (idx < 0 && normCallsign) {
+      idx = list.findIndex((item) => String(item.callsign || "").toUpperCase() === normCallsign && item.squawk === entry.squawk);
+    }
+
+    const point = {
+      timestamp: nowIso,
+      lat: Number.isFinite(Number(entry.lat)) ? Number(entry.lat) : null,
+      lon: Number.isFinite(Number(entry.lon)) ? Number(entry.lon) : null,
+      alt: entry.alt != null ? entry.alt : null,
+      speed: entry.gs ?? entry.speed ?? null,
+      heading: entry.track ?? entry.heading ?? null,
+      range: entry.range || "Range N/A"
+    };
+
+    if (idx >= 0) {
+      const existing = list[idx];
+      const points = Array.isArray(existing.points) ? existing.points.slice(-120) : [];
+      points.push(point);
+      list[idx] = Object.assign({}, existing, {
+        callsign: entry.callsign || existing.callsign,
+        hex: entry.hex || existing.hex,
+        squawk: entry.squawk || existing.squawk,
+        squawkLabel: entry.squawkLabel || existing.squawkLabel,
+        lastSeen: nowIso,
+        lastRange: entry.range || existing.lastRange,
+        lastAlt: entry.alt != null ? entry.alt : existing.lastAlt,
+        status: statusOverride || existing.status || "active",
+        reviewed: false,
+        points
+      });
+      const updated = list.splice(idx, 1)[0];
+      list.unshift(updated);
+    } else {
+      list.unshift({
+        id: incidentId,
+        callsign: entry.callsign || incidentId,
+        hex: entry.hex || "",
+        squawk: entry.squawk || "7700",
+        squawkLabel: entry.squawkLabel || EMERGENCY_SQUAWKS[entry.squawk] || "Aircraft Emergency",
+        firstSeen: nowIso,
+        lastSeen: nowIso,
+        lastRange: entry.range || "Range N/A",
+        lastAlt: entry.alt != null ? entry.alt : null,
+        status: statusOverride || "active",
+        reviewed: false,
+        points: [point]
+      });
+    }
+
+    saveEmergencyIncidents(list);
+  }
+
+  function markEmergencyIncidentReviewed(incidentId) {
+    const list = loadEmergencyIncidents().map((item) =>
+      item.id === incidentId ? Object.assign({}, item, { reviewed: true }) : item
+    );
+    saveEmergencyIncidents(list);
+    renderAllAlerts();
+    if (window.HOSAC_V2 && typeof window.HOSAC_V2.rerenderActiveOverlay === "function") {
+      window.HOSAC_V2.rerenderActiveOverlay();
+    }
+  }
+
+  function markAllEmergencyIncidentsReviewed() {
+    const list = loadEmergencyIncidents().map((item) => Object.assign({}, item, { reviewed: true }));
+    saveEmergencyIncidents(list);
+  }
+
+  function clearEmergencyIncidentLog() {
+    saveEmergencyIncidents([]);
+    renderAllAlerts();
+    if (window.HOSAC_V2 && typeof window.HOSAC_V2.rerenderActiveOverlay === "function") {
+      window.HOSAC_V2.rerenderActiveOverlay();
+    }
+  }
+
+  function loadUavLog() {
+    try {
+      const raw = localStorage.getItem(UAV_LOG_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function recordUavSightings(entries) {
+    if (!Array.isArray(entries) || !entries.length) return loadUavLog();
+    const current = loadUavLog();
+    const nowIso = new Date().toISOString();
+
+    for (const u of entries) {
+      const id = String(u.hex || u.callsign || "UAV").trim();
+      const existingIdx = current.findIndex((item) => item.id === id);
+      const record = {
+        id,
+        callsign: u.callsign || id,
+        hex: u.hex || "",
+        range: u.range || "Range N/A",
+        alt: u.alt != null ? `${u.alt} ft` : "Alt N/A",
+        lastSeen: nowIso,
+        sightings: existingIdx >= 0 ? (current[existingIdx].sightings || 1) + 1 : 1
+      };
+      if (existingIdx >= 0) {
+        current[existingIdx] = record;
+      } else {
+        current.unshift(record);
+      }
+    }
+
+    const trimmed = current.slice(0, 75);
+    try {
+      localStorage.setItem(UAV_LOG_KEY, JSON.stringify(trimmed));
+    } catch (_) {}
+    window.uavSightingsLog = trimmed;
+    return trimmed;
+  }
+
+  function pointInRing(lon, lat, ring) {
+    if (!Array.isArray(ring) || ring.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = Number(ring[i][0]);
+      const yi = Number(ring[i][1]);
+      const xj = Number(ring[j][0]);
+      const yj = Number(ring[j][1]);
+      if (![xi, yi, xj, yj].every(Number.isFinite)) continue;
+      const intersect = yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  // Shortest distance (km) from a point to the edges of a Polygon / MultiPolygon.
+  function pointSegmentDistKm(lat, lon, lat1, lon1, lat2, lon2) {
+    const kx = 111.32 * Math.cos((lat * Math.PI) / 180);
+    const ky = 110.574;
+    const ax = (lon1 - lon) * kx;
+    const ay = (lat1 - lat) * ky;
+    const bx = (lon2 - lon) * kx;
+    const by = (lat2 - lat) * ky;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 > 0 ? (-ax * dx - ay * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const cx = ax + t * dx;
+    const cy = ay + t * dy;
+    return Math.sqrt(cx * cx + cy * cy);
+  }
+
+  function geometryDistanceKm(geom, lat, lon) {
+    if (!geom || typeof geom !== "object") return null;
+    const rings = [];
+    if (geom.type === "Polygon" && Array.isArray(geom.coordinates)) {
+      geom.coordinates.forEach((r) => rings.push(r));
+    } else if (geom.type === "MultiPolygon" && Array.isArray(geom.coordinates)) {
+      geom.coordinates.forEach((poly) => Array.isArray(poly) && poly.forEach((r) => rings.push(r)));
+    } else {
+      return null;
+    }
+    let best = Infinity;
+    rings.forEach((ring) => {
+      if (!Array.isArray(ring)) return;
+      for (let i = 1; i < ring.length; i++) {
+        const lon1 = Number(ring[i - 1][0]);
+        const lat1 = Number(ring[i - 1][1]);
+        const lon2 = Number(ring[i][0]);
+        const lat2 = Number(ring[i][1]);
+        if (![lon1, lat1, lon2, lat2].every(Number.isFinite)) continue;
+        const d = pointSegmentDistKm(lat, lon, lat1, lon1, lat2, lon2);
+        if (d < best) best = d;
+      }
+    });
+    return Number.isFinite(best) ? best : null;
+  }
+
+  function geometryContainsPoint(geom, lat, lon) {
+    if (!geom || typeof geom !== "object") return null;
+    if (geom.type === "Polygon" && Array.isArray(geom.coordinates) && geom.coordinates.length) {
+      const inOuter = pointInRing(lon, lat, geom.coordinates[0]);
+      if (!inOuter) return false;
+      for (let h = 1; h < geom.coordinates.length; h++) {
+        if (pointInRing(lon, lat, geom.coordinates[h])) return false;
+      }
+      return true;
+    }
+    if (geom.type === "MultiPolygon" && Array.isArray(geom.coordinates)) {
+      return geom.coordinates.some((poly) =>
+        geometryContainsPoint({ type: "Polygon", coordinates: poly }, lat, lon)
+      );
+    }
+    return null;
+  }
+
+  function extractAreaNames(val) {
+    if (!val) return "";
+    if (typeof val === "string") return val;
+    if (Array.isArray(val)) {
+      return val
+        .map((item) => {
+          if (typeof item === "string") return item;
+          if (item && typeof item === "object") {
+            return item.name || item.title || item.areaName || item.region || item.label || item.adminArea || "";
+          }
+          return "";
+        })
+        .filter(Boolean)
+        .join(", ");
+    }
+    if (typeof val === "object") {
+      return val.name || val.title || val.areaName || val.region || "";
+    }
+    return "";
+  }
+
+  function normalizeMetWarning(raw, useLat, useLon) {
+    const base = raw && typeof raw === "object" ? raw : {};
+    const p1 = base.properties && typeof base.properties === "object" ? base.properties : base;
+    const p = p1.properties && typeof p1.properties === "object" ? p1.properties : p1;
+    const geom = base.geometry || p1.geometry || p.geometry || null;
+
+    const typesList = Array.isArray(p.weatherType)
+      ? p.weatherType
+      : (p.weatherType ? [p.weatherType] : []);
+    const typeLabel = typesList.map((t) => String(t).trim()).filter(Boolean).join(", ");
+
+    const headline = String(p.warningHeadline || p.headline || p.title || "").trim();
+    const candidateTitle =
+      headline ||
+      typeLabel ||
+      p.event ||
+      p.warningType ||
+      p.phenomenon ||
+      p.what ||
+      p.type ||
+      "";
+
+    const levelStr = String(p.warningLevel || p.severity || p.level || "").trim();
+    const likelihoodStr = p.warningLikelihood != null ? `Likelihood ${p.warningLikelihood}` : "";
+    const severity = [levelStr, likelihoodStr].filter(Boolean).join(" · ");
+
+    const areas =
+      extractAreaNames(p.affectedAreas) ||
+      extractAreaNames(p.areas) ||
+      extractAreaNames(p.area) ||
+      extractAreaNames(p.areaDesc) ||
+      extractAreaNames(p.regions) ||
+      extractAreaNames(p.region) ||
+      extractAreaNames(p.affectedRegions) ||
+      "";
+
+    const validFrom = p.validFromDate || p.onset || p.from || p.validFrom || p.startTime || "";
+    const expires = p.validToDate || p.expires || p.to || p.validTo || p.endTime || "";
+
+    const whatToExpect = Array.isArray(p.whatToExpect)
+      ? p.whatToExpect.map((x) => String(x).trim()).filter(Boolean)
+      : [];
+    const whatShouldIDo = String(p.whatShouldIDo || "").trim();
+    const furtherDetails = String(p.warningFurtherDetails || p.description || p.summary || p.details || "").trim();
+
+    const summary = buildIncidentSummary(headline, furtherDetails, whatToExpect);
+
+    const expectList = whatToExpect.map((x) => `• ${x}`).join("\n");
+    const descriptionParts = [
+      furtherDetails,
+      expectList ? `What should I expect?\n${expectList}` : "",
+      whatShouldIDo ? `What should I do?\n${whatShouldIDo}` : ""
+    ].filter(Boolean);
+
+    const description = descriptionParts.join("\n\n");
+
+    const rawLat = p.lat ?? p1.lat ?? base.lat;
+    const rawLon = p.lon ?? p.lng ?? p1.lon ?? p1.lng ?? base.lon ?? base.lng;
+    const rawRad = p.radiusKm ?? p1.radiusKm ?? base.radiusKm;
+
+    let lat = Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
+    let lon = Number.isFinite(Number(rawLon)) ? Number(rawLon) : null;
+
+    if ((lat == null || lon == null) && geom && geom.type === "Point" && Array.isArray(geom.coordinates) && geom.coordinates.length >= 2) {
+      lon = Number(geom.coordinates[0]);
+      lat = Number(geom.coordinates[1]);
+    }
+
+    let relevance = "Unmapped (no GPS geometry in feature)";
+    let matchesGps = true;
+
+    const weatherRadiusKm = getWeatherWarningRadiusKm();
+    const polyHit = geometryContainsPoint(geom, useLat, useLon);
+    if (polyHit === true) {
+      matchesGps = true;
+      relevance = "Inside warning area";
+    } else if (polyHit === false) {
+      const edgeKm = geometryDistanceKm(geom, useLat, useLon);
+      if (edgeKm != null && edgeKm <= weatherRadiusKm) {
+        matchesGps = true;
+        relevance = `${edgeKm.toFixed(0)} km from warning area (within ${weatherRadiusKm} km radius)`;
+      } else {
+        matchesGps = false;
+        relevance = edgeKm != null
+          ? `${edgeKm.toFixed(0)} km from warning area (outside ${weatherRadiusKm} km radius)`
+          : "Outside warning area";
+      }
+    } else if (lat != null && lon != null && Number.isFinite(lat) && Number.isFinite(lon)) {
+      const distKm = haversineKm(useLat, useLon, lat, lon);
+      const warnRadius = Number.isFinite(Number(rawRad)) ? Number(rawRad) : 0;
+      matchesGps = distKm <= warnRadius + weatherRadiusKm;
+      relevance = `${distKm.toFixed(0)} km from location (${matchesGps ? "in range" : "out of range"})`;
+    }
+
+    const title = String(candidateTitle || "").trim() || (levelStr ? `${levelStr} Weather Warning` : "Met Office Weather Warning");
+
+    return {
+      id: p.warningId || base.id || `${title}-${validFrom}-${expires}`,
+      title,
+      headline,
+      summary,
+      weatherType: typeLabel,
+      severity,
+      areas: String(areas || ""),
+      validFrom: String(validFrom || ""),
+      expires: String(expires || ""),
+      whatToExpect,
+      whatShouldIDo,
+      furtherDetails,
+      description,
+      relevance,
+      matchesGps
+    };
+  }
+
+  function updateCategoryButtonStyles(acCount, wxCount, floodCount, uavCount) {
+    const incidents = loadEmergencyIncidents();
+    const hasUnreviewedEmergency = incidents.some((inc) => !inc.reviewed);
+
+    const applyAlertState = (selector, stateType) => {
+      document.querySelectorAll(selector).forEach((btn) => {
+        btn.classList.remove("is-alert-active", "is-alert-logged");
+        if (stateType === "active") {
+          btn.classList.add("is-alert-active");
+          btn.style.backgroundColor = "#991b1b";
+          btn.style.borderColor = "#ef4444";
+          btn.style.color = "#ffffff";
+          btn.style.boxShadow = "0 0 10px #ef4444";
+        } else if (stateType === "logged") {
+          btn.classList.add("is-alert-logged");
+          btn.style.backgroundColor = "#b45309";
+          btn.style.borderColor = "#f59e0b";
+          btn.style.color = "#ffffff";
+          btn.style.boxShadow = "0 0 8px #f59e0b";
+        } else {
+          btn.style.backgroundColor = "";
+          btn.style.borderColor = "";
+          btn.style.color = "";
+          btn.style.boxShadow = "";
+        }
+      });
+    };
+
+    if (acCount > 0) {
+      applyAlertState('[data-alert-cat="aircraft"]', "active");
+    } else if (hasUnreviewedEmergency) {
+      applyAlertState('[data-alert-cat="aircraft"]', "logged");
+    } else {
+      applyAlertState('[data-alert-cat="aircraft"]', "none");
+    }
+
+    const applySimple = (selector, isActive, bg, border) => {
+      document.querySelectorAll(selector).forEach((btn) => {
+        btn.classList.toggle("is-alert-active", isActive);
+        if (isActive) {
+          btn.style.backgroundColor = bg;
+          btn.style.borderColor = border;
+          btn.style.color = "#ffffff";
+          btn.style.boxShadow = `0 0 10px ${border}`;
+        } else {
+          btn.style.backgroundColor = "";
+          btn.style.borderColor = "";
+          btn.style.color = "";
+          btn.style.boxShadow = "";
+        }
+      });
+    };
+
+    applySimple('[data-alert-cat="weather"]', wxCount > 0, "#92400e", "#f59e0b");
+    applySimple('[data-alert-cat="flood"]', floodCount > 0, "#1e40af", "#3b82f6");
+    applySimple('[data-alert-cat="uav"]', uavCount > 0, "#5b21b6", "#8b5cf6");
+    // Local Ops = flood + weather warnings combined (its summary text already counts both).
+    applySimple('[data-alert-cat="local"]', floodCount + wxCount > 0, "#9a3412", "#f97316");
+  }
+
+  /* ------------------------------------------------------------------
+     Alert sound + desktop notifications for NEW alerts.
+     Each alert is announced once. The "already announced" list is kept in
+     localStorage so a page reload (e.g. a wall display) doesn't re-announce.
+     Aircraft/UAV alerts can re-announce if they come back after 30 min away;
+     flood / Met warnings only after 24 h.
+     ------------------------------------------------------------------ */
+  const ANNOUNCED_KEY = "hosac_alert_announced_v1";
+  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000 };
+  let audioCtx = null;
+
+  function getAlertPrefs() {
+    try {
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.getAlertPrefs === "function") return window.HOSAC_V2.getAlertPrefs();
+    } catch (_) {}
+    return { sound: true, notify: false };
+  }
+
+  function loadAnnounced() {
+    try {
+      const raw = localStorage.getItem(ANNOUNCED_KEY);
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === "object" ? obj : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveAnnounced(obj) {
+    try { localStorage.setItem(ANNOUNCED_KEY, JSON.stringify(obj)); } catch (_) {}
+  }
+
+  // Browsers keep audio locked until the page has had a click/tap/key press. A tone that was
+  // due while locked is held and played as soon as the page is unlocked.
+  let pendingTone = null; // null | "normal" | "urgent"
+  let pendingToneAt = 0;
+  const PENDING_TONE_MAX_MS = 10 * 60 * 1000; // a chime hours late would just confuse
+
+  function unlockAudio() {
+    try {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        audioCtx = new Ctx();
+      }
+      const playPending = () => {
+        if (pendingTone && Date.now() - pendingToneAt > PENDING_TONE_MAX_MS) pendingTone = null;
+        if (pendingTone && audioCtx.state === "running") {
+          const urgent = pendingTone === "urgent";
+          pendingTone = null;
+          playTone(urgent);
+        }
+      };
+      if (audioCtx.state === "suspended") audioCtx.resume().then(playPending).catch(() => {});
+      else playPending();
+    } catch (_) {}
+  }
+  ["pointerdown", "keydown", "touchstart"].forEach((evt) => {
+    document.addEventListener(evt, unlockAudio, { passive: true });
+  });
+
+  function playTone(urgent) {
+    if (!audioCtx || audioCtx.state !== "running") {
+      // Not unlocked yet: remember it (urgent wins) and play on the first click/tap.
+      if (urgent || !pendingTone) { pendingTone = urgent ? "urgent" : "normal"; pendingToneAt = Date.now(); }
+      unlockAudio();
+      return false;
+    }
+    const start = audioCtx.currentTime + 0.02;
+    // Urgent: three rising two-tone bursts. Normal: one soft two-note chime.
+    const notes = urgent
+      ? [[880, 0], [660, 0.16], [880, 0.45], [660, 0.61], [880, 0.9], [660, 1.06]]
+      : [[660, 0], [880, 0.18]];
+    notes.forEach(([freq, offset]) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = urgent ? "square" : "sine";
+      osc.frequency.value = freq;
+      const t0 = start + offset;
+      const len = urgent ? 0.14 : 0.32;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(urgent ? 0.18 : 0.22, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0);
+      osc.stop(t0 + len + 0.02);
+    });
+    return true;
+  }
+
+  function showNotification(title, body, tag, category, urgent) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      const n = new Notification(title, { body, tag, requireInteraction: Boolean(urgent), silent: true });
+      n.onclick = () => {
+        try { window.focus(); } catch (_) {}
+        if (window.HOSAC_V2 && typeof window.HOSAC_V2.openOverlay === "function") {
+          window.HOSAC_V2.openOverlay("alerts", category);
+        }
+        n.close();
+      };
+    } catch (_) {}
+  }
+
+  function currentAlertEvents() {
+    return [
+      ...aircraftAlerts.map((a) => ({
+        key: `ac:${a.id}`, kind: "ac", category: "aircraft", urgent: true,
+        title: `✈ Aircraft emergency — ${a.squawk}`,
+        body: [a.callsign || a.hex || "Aircraft", a.squawkLabel, a.range, a.alt != null ? `${a.alt} ft` : ""].filter(Boolean).join(" · ")
+      })),
+      ...uavAlerts.map((u) => ({
+        key: `uav:${(u.hex || u.callsign || "").toUpperCase()}`, kind: "uav", category: "uav", urgent: false,
+        title: "🛸 UAV detected",
+        body: [u.callsign || u.hex || "UAV", u.range, u.alt != null ? `${u.alt} ft` : ""].filter(Boolean).join(" · ")
+      })),
+      ...floodAlerts.map((f) => ({
+        key: `flood:${f.id}`, kind: "flood", category: "flood", urgent: false,
+        title: `🌊 ${f.severity || "Flood alert"}`,
+        body: [f.eaAreaName || f.riverOrSea || f.description || "Flood alert", f.range].filter(Boolean).join(" · ")
+      })),
+      ...metOfficeAlerts.map((w) => ({
+        key: `wx:${w.id}`, kind: "wx", category: "weather", urgent: false,
+        title: `⛈ Met Office ${w.severity ? `${w.severity} ` : ""}warning`,
+        body: [w.weatherType || w.title, w.areas].filter(Boolean).join(" · ") || "Weather warning for your area"
+      }))
+    ];
+  }
+
+  function announceNewAlerts() {
+    const events = currentAlertEvents();
+    const announced = loadAnnounced();
+    const now = Date.now();
+    const fresh = [];
+
+    events.forEach((ev) => {
+      const prev = announced[ev.key];
+      const window_ = REANNOUNCE_MS[ev.kind] || REANNOUNCE_MS.wx;
+      if (!prev || now - prev > window_) fresh.push(ev);
+      announced[ev.key] = now; // "last seen active" — keeps a lingering alert from re-announcing
+    });
+
+    // Forget entries not seen for over a day.
+    Object.keys(announced).forEach((k) => {
+      if (now - announced[k] > 24 * 3600 * 1000) delete announced[k];
+    });
+    saveAnnounced(announced);
+
+    if (!fresh.length) return;
+    const prefs = getAlertPrefs();
+    const urgent = fresh.some((ev) => ev.urgent);
+    if (prefs.sound) playTone(urgent);
+    if (prefs.notify) {
+      // One notification per new alert, capped so a burst of flood areas doesn't flood the desktop.
+      fresh.slice(0, 3).forEach((ev) => showNotification(ev.title, ev.body, ev.key, ev.category, ev.urgent));
+      if (fresh.length > 3) {
+        showNotification(`+${fresh.length - 3} more new alerts`, "Open HOSAC Alerts for details", "hosac-more", "all", false);
+      }
+    }
+  }
+
+  // Settings → "Test Alert": plays the urgent tone and shows a sample notification.
+  function testAlertSignal() {
+    const prefs = getAlertPrefs();
+    // The Test button click itself unlocks audio; playTone queues the tone until the resume completes.
+    playTone(true);
+    if (prefs.notify) {
+      showNotification("✈ Test alert — HOSAC", "This is how a new aircraft emergency will be announced.", "hosac-test", "all", false);
+    }
+  }
+  window.testAlertSignal = testAlertSignal;
+
+  function renderAllAlerts() {
+    const floodCount = floodAlerts.length;
+    const wxCount = metOfficeAlerts.length;
+    const acCount = aircraftAlerts.length;
+    const uavCount = uavAlerts.length;
+    const localCount = floodCount + wxCount;
+    const totalCount = floodCount + wxCount + acCount + uavCount;
+
+    const incidents = loadEmergencyIncidents();
+    const unreviewedAcCount = incidents.filter((inc) => !inc.reviewed).length;
+
+    window.latestFloodAlerts = floodAlerts;
+    window.latestMetOfficeAlerts = metOfficeAlerts;
+    window.latestAircraftAlerts = aircraftAlerts;
+    window.latestUavAlerts = uavAlerts;
+    window.uavSightingsLog = loadUavLog();
+    window.emergencyIncidentsLog = incidents;
+
+    setText("alert-summary-flood", floodCount > 0 ? `${floodCount} Flood Alert${floodCount === 1 ? "" : "s"}` : "Clear");
+    setText("alert-summary-weather", wxCount > 0 ? `${wxCount} Met Warning${wxCount === 1 ? "" : "s"}` : "No Warnings");
+    if (acCount > 0) {
+      setText("alert-summary-aircraft", `${acCount} Active`);
+    } else if (unreviewedAcCount > 0) {
+      setText("alert-summary-aircraft", `${unreviewedAcCount} Logged`);
+    } else {
+      setText("alert-summary-aircraft", "0 Active");
+    }
+    setText("alert-summary-uav", uavCount > 0 ? `${uavCount} UAV${uavCount === 1 ? "" : "s"}` : "0 Detected");
+    setText("alert-summary-local", localCount > 0 ? `${localCount} Local Alert${localCount === 1 ? "" : "s"}` : "Nominal");
+    setText("nav-alert-count", totalCount);
+
+    // Header status pill: an aircraft emergency outranks everything; any other live alert shows as ALERT.
+    if (window.HOSAC_V2 && typeof window.HOSAC_V2.setAlertStatus === "function") {
+      let status = null;
+      if (acCount > 0) {
+        status = { level: "emergency", label: `● AC EMERGENCY${acCount > 1 ? ` (${acCount})` : ""}` };
+      } else if (totalCount > 0) {
+        status = { level: "alert", label: `● ALERT (${totalCount})` };
+      }
+      try { window.HOSAC_V2.setAlertStatus(status); } catch (_) {}
+    }
+
+    updateCategoryButtonStyles(acCount, wxCount, floodCount, uavCount);
+    announceNewAlerts();
+
+    // Refresh an open Alerts window when the set of alerts changes (not on every 3.5 s aircraft tick,
+    // which would reset its scroll position and fight the buttons).
+    const alertSig = [
+      floodAlerts.map((f) => f.id).join(","),
+      metOfficeAlerts.map((w) => w.id).join(","),
+      aircraftAlerts.map((a) => a.id).join(","),
+      uavAlerts.map((u) => u.hex || u.callsign).join(","),
+      unreviewedAcCount
+    ].join("|");
+    if (alertSig !== lastAlertSig) {
+      lastAlertSig = alertSig;
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.rerenderAlertsOverlayIfOpen === "function") {
+        try { window.HOSAC_V2.rerenderAlertsOverlayIfOpen(); } catch (_) {}
+      }
+    }
+
+    const historyCandidates = [
+      ...floodAlerts.map((f) => ({
+        id: `flood-${f.id || f.eaAreaName || f.description || ""}`,
+        category: "Flood",
+        title: `${f.eaAreaName || f.riverOrSea || "Flood Alert"} (${f.range || ""})`.trim(),
+        summary: f.message || f.description || ""
+      })),
+      ...metOfficeAlerts.map((w) => ({
+        id: `wx-${w.id}`,
+        category: "Met Office",
+        title: [w.weatherType || w.title, w.severity ? `[${w.severity}]` : "", w.areas ? `— ${w.areas}` : ""].filter(Boolean).join(" "),
+        summary: w.summary || w.headline || w.description || w.relevance || ""
+      })),
+      ...aircraftAlerts.map((a) => ({
+        id: `ac-${a.callsign || a.hex || a.squawk || ""}`,
+        category: "Aircraft",
+        title: `${a.callsign || a.hex || "Aircraft"} · ${a.squawkLabel || a.squawk || "EMG"}`,
+        summary: `${a.range || "Range N/A"}${a.alt != null ? ` · ${a.alt} ft` : ""}`
+      })),
+      ...uavAlerts.map((u) => ({
+        id: `uav-${u.hex || u.callsign || ""}`,
+        category: "UAV",
+        title: `${u.callsign || u.hex || "UAV"} (${u.range || "Range N/A"})`,
+        summary: u.alt != null ? `Alt ${u.alt} ft` : "UAV Detected"
+      }))
+    ];
+
+    if (historyCandidates.length) {
+      syncAlertHistory(historyCandidates);
+    }
+  }
+
+  async function fetchFloodAlerts(lat, lon) {
+    const fallback = getActiveCoords();
+    const useLat = typeof lat === "number" && Number.isFinite(lat) ? lat : fallback.lat;
+    const useLon = typeof lon === "number" && Number.isFinite(lon) ? lon : fallback.lon;
+    const floodRadiusKm = getFloodRadiusKm();
+    const placeLabel = getLocationLabel();
+    const url = `https://environment.data.gov.uk/flood-monitoring/id/floods?lat=${encodeURIComponent(useLat)}&long=${encodeURIComponent(useLon)}&dist=${floodRadiusKm}`;
+
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const items = Array.isArray(data.items) ? data.items : [];
+
+      floodAlerts = items
+        .map((item) => {
+          const fLat = Number(item.floodArea?.lat);
+          const fLon = Number(item.floodArea?.long);
+          const distKm = Number.isFinite(fLat) && Number.isFinite(fLon)
+            ? haversineKm(useLat, useLon, fLat, fLon)
+            : null;
+
+          return {
+            id: item["@id"] || item.eaAreaName || item.description || "",
+            eaAreaName: item.eaAreaName || "",
+            riverOrSea: item.floodArea?.riverOrSea || "",
+            severity: item.severity || "",
+            severityLevel: item.severityLevel || "",
+            description: item.description || "",
+            message: item.message || "",
+            distKm,
+            range: distKm != null ? `${distKm.toFixed(1)} km (${(distKm * 0.621371).toFixed(1)} mi)` : `≤ ${floodRadiusKm} km`
+          };
+        })
+        .filter((f) => f.distKm == null || f.distKm <= floodRadiusKm);
+
+      window.latestFloodAlerts = floodAlerts;
+
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
+        window.HOSAC_V2.updateFeedHealth("flood", "live", `${floodAlerts.length} within ${floodRadiusKm}km of ${placeLabel}`);
+      }
+    } catch (err) {
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
+        window.HOSAC_V2.updateFeedHealth("flood", "offline", err.message || "EA feed unavailable");
+      }
+    }
+
+    renderAllAlerts();
+  }
+
+  async function fetchMetOfficeAlerts(lat, lon) {
+    const fallback = getActiveCoords();
+    const useLat = typeof lat === "number" && Number.isFinite(lat) ? lat : fallback.lat;
+    const useLon = typeof lon === "number" && Number.isFinite(lon) ? lon : fallback.lon;
+    const placeLabel = getLocationLabel();
+    const url = `${MET_OFFICE_WORKER_URL}?lat=${encodeURIComponent(useLat)}&lon=${encodeURIComponent(useLon)}`;
+
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = await res.json();
+      const rawWarnings = Array.isArray(payload)
+        ? payload
+        : (payload.warnings || payload.features || payload.items || payload.data || []);
+
+      const now = Date.now();
+      const allNormalized = rawWarnings.map((item) => normalizeMetWarning(item, useLat, useLon));
+
+      metOfficeAlerts = allNormalized.filter((w) => {
+        if (!w.matchesGps) return false;
+        if (w.expires) {
+          const exp = new Date(w.expires).getTime();
+          if (Number.isFinite(exp) && exp < now) return false;
+        }
+        return true;
+      });
+
+      window.latestMetOfficeAlerts = metOfficeAlerts;
+      window.allRegionalMetOfficeAlerts = allNormalized.filter((w) => {
+        if (!w.expires) return true;
+        const exp = new Date(w.expires).getTime();
+        return !Number.isFinite(exp) || exp >= now;
+      });
+
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
+        window.HOSAC_V2.updateFeedHealth("metOffice", "live", `${metOfficeAlerts.length} warning(s) for ${placeLabel}`);
+        window.HOSAC_V2.updateFeedHealth("worker", "live", "Met Office Worker OK");
+      }
+    } catch (err) {
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
+        window.HOSAC_V2.updateFeedHealth("metOffice", "offline", err.message || "Met Office feed error");
+      }
+    }
+
+    renderAllAlerts();
+  }
+
+  function evaluateAircraftAlerts(aircraftList, incidents) {
+    const { lat, lon } = getActiveCoords();
+    const circleRadiusKm = getCircleRadiusKm();
+    const list = Array.isArray(aircraftList) ? aircraftList : [];
+    const inc = Array.isArray(incidents) ? incidents : [];
+
+    const activeByKey = new Map();
+    const seenThisTick = new Set();
+
+    const processEmergCandidate = (rawEntry) => {
+      const squawk = String(rawEntry.squawk ?? "").trim();
+      const code = squawk || "7700";
+      const callsign = String(rawEntry.callsign || rawEntry.flight || rawEntry.hex || "Aircraft").trim();
+      const hex = String(rawEntry.hex || "").trim();
+      const normKey = `${(callsign || hex).toUpperCase()}-${code}`;
+      const rangeInfo = formatRange(lat, lon, rawEntry.lat, rawEntry.lon);
+      const hasValidPos = rangeInfo.km != null && Number.isFinite(rangeInfo.km);
+      const inCircle = hasValidPos && rangeInfo.km <= circleRadiusKm;
+
+      const entry = {
+        id: normKey,
+        callsign,
+        hex,
+        squawk: code,
+        squawkLabel: EMERGENCY_SQUAWKS[code] || rawEntry.type || "Aircraft Emergency",
+        type: EMERGENCY_SQUAWKS[code] || rawEntry.type || "Aircraft Emergency",
+        alt: rawEntry.alt ?? null,
+        lat: Number.isFinite(Number(rawEntry.lat)) ? Number(rawEntry.lat) : null,
+        lon: Number.isFinite(Number(rawEntry.lon)) ? Number(rawEntry.lon) : null,
+        gs: rawEntry.gs ?? null,
+        track: rawEntry.track ?? null,
+        range: rangeInfo.text,
+        inCircle
+      };
+
+      if (inCircle) {
+        seenThisTick.add(normKey);
+        const existing = activeByKey.get(normKey);
+        if (!existing) {
+          activeByKey.set(normKey, entry);
+        } else {
+          if (existing.range === "Range N/A" && entry.range !== "Range N/A") existing.range = entry.range;
+          if (existing.alt == null && entry.alt != null) existing.alt = entry.alt;
+          if (existing.lat == null && entry.lat != null) {
+            existing.lat = entry.lat;
+            existing.lon = entry.lon;
+          }
+        }
+        recordEmergencyPoint(entry, "active");
+      } else if (hasValidPos && rangeInfo.km > circleRadiusKm) {
+        recordEmergencyPoint(entry, "left-circle");
+      }
+    };
+
+    for (const ac of list) {
+      const squawk = String(ac.squawk ?? "").trim();
+      if (Object.prototype.hasOwnProperty.call(EMERGENCY_SQUAWKS, squawk)) {
+        processEmergCandidate({
+          callsign: ac.flight || ac.callsign || ac.hex || "Aircraft",
+          hex: ac.hex || "",
+          squawk,
+          alt: ac.alt_baro ?? ac.alt_geom ?? ac.altitude ?? null,
+          lat: ac.lat,
+          lon: ac.lon,
+          gs: ac.gs,
+          track: ac.track
+        });
+      }
+    }
+
+    for (const i of inc) {
+      const typeLower = String(i.type || "").toLowerCase();
+      const squawk = String(i.squawk ?? "").trim();
+      if (typeLower.includes("emergency") || Object.prototype.hasOwnProperty.call(EMERGENCY_SQUAWKS, squawk)) {
+        processEmergCandidate({
+          callsign: i.callsign || i.flight || i.hex || "Aircraft",
+          hex: i.hex || "",
+          squawk: squawk || "7700",
+          type: i.type,
+          alt: i.alt ?? null,
+          lat: i.lat,
+          lon: i.lon,
+          gs: i.gs,
+          track: i.track
+        });
+      }
+    }
+
+    // Any previously active emergency incident that is no longer inside the circle or missing from live feed has exited/cleared
+    const currentIncidents = loadEmergencyIncidents();
+    let changedStatus = false;
+    const updatedIncidents = currentIncidents.map((item) => {
+      if (item.status === "active" && !seenThisTick.has(item.id)) {
+        changedStatus = true;
+        return Object.assign({}, item, {
+          status: "cleared-left-circle",
+          clearedAt: new Date().toISOString()
+        });
+      }
+      return item;
+    });
+    if (changedStatus) {
+      saveEmergencyIncidents(updatedIncidents);
+    }
+
+    aircraftAlerts = Array.from(activeByKey.values());
+
+    const foundUavs = [];
+    const seenUav = new Set();
+    const uavInRange = (a) => {
+      const r = formatRange(lat, lon, a.lat, a.lon);
+      return r.km != null && r.km <= circleRadiusKm;
+    };
+
+    for (const ac of list) {
+      if (typeof window.isUAV === "function" && window.isUAV(ac) && uavInRange(ac)) {
+        const callsign = String(ac.flight || ac.callsign || ac.hex || "UAV").trim();
+        const key = (ac.hex || callsign).toUpperCase();
+        if (!seenUav.has(key)) {
+          seenUav.add(key);
+          const rangeInfo = formatRange(lat, lon, ac.lat, ac.lon);
+          foundUavs.push({
+            callsign,
+            hex: ac.hex || "",
+            type: "UAV Detected",
+            alt: ac.alt_baro ?? ac.alt_geom ?? ac.altitude ?? null,
+            range: rangeInfo.text
+          });
+        }
+      }
+    }
+
+    for (const i of inc) {
+      if (i.type && i.type.toLowerCase().includes("uav")) {
+        const callsign = String(i.callsign || i.flight || i.hex || "UAV").trim();
+        const key = (i.hex || callsign).toUpperCase();
+        if (!seenUav.has(key)) {
+          seenUav.add(key);
+          const rangeInfo = formatRange(lat, lon, i.lat, i.lon);
+          foundUavs.push({
+            callsign,
+            hex: i.hex || "",
+            type: i.type || "UAV Detected",
+            alt: i.alt ?? null,
+            range: rangeInfo.text
+          });
+        }
+      }
+    }
+
+    uavAlerts = foundUavs;
+    if (uavAlerts.length) {
+      recordUavSightings(uavAlerts);
+    }
+
+    renderAllAlerts();
+  }
+
+  function pollAllAlerts() {
+    const { lat, lon } = getActiveCoords();
+    fetchFloodAlerts(lat, lon);
+    fetchMetOfficeAlerts(lat, lon);
+  }
+
+  window.getAlertHistory = getAlertHistory;
+  window.syncAlertHistory = syncAlertHistory;
+  window.clearAlertHistory = clearAlertHistory;
+  window.getEmergencyIncidentsLog = loadEmergencyIncidents;
+  window.markEmergencyIncidentReviewed = markEmergencyIncidentReviewed;
+  window.clearEmergencyIncidentLog = clearEmergencyIncidentLog;
+  window.getUavSightingsLog = loadUavLog;
+  window.renderAllAlerts = renderAllAlerts;
+  window.fetchFloodAlerts = fetchFloodAlerts;
+  window.fetchMetOfficeAlerts = fetchMetOfficeAlerts;
+  window.evaluateAircraftAlerts = evaluateAircraftAlerts;
+
+  function initAlerts() {
+    purgeInitialMetHistoryOnce();
+    renderAllAlerts();
+    const coords = getActiveCoords();
+    if (coords.hasLiveFix) {
+      pollAllAlerts();
+    } else {
+      setTimeout(pollAllAlerts, 1500);
+    }
+    window.addEventListener("hosac:location-updated", pollAllAlerts);
+    window.addEventListener("hosac:tracking-radius-changed", () => {
+      const { lat, lon } = getActiveCoords();
+      fetchFloodAlerts(lat, lon);
+      fetchMetOfficeAlerts(lat, lon);
+      if (Array.isArray(window.latestAircraftData)) {
+        evaluateAircraftAlerts(window.latestAircraftData, window.activeAircraftIncidents || []);
+      } else {
+        renderAllAlerts();
+      }
+    });
+    if (alertPollTimer) clearInterval(alertPollTimer);
+    alertPollTimer = setInterval(pollAllAlerts, ALERT_POLL_MS);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initAlerts);
+  } else {
+    initAlerts();
+  }
+})();

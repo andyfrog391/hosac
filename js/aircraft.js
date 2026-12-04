@@ -84,6 +84,11 @@
     let currentAircraftRadiusKm = DEFAULT_RADIUS_KM;
     let currentAircraftRadius = DEFAULT_RADIUS_KM / KM_PER_MILE;
     let loadingAircraft = false;
+    // Feed snapshot time ("now", ms) of the last dataset applied, and the circle it was for.
+    // The worker answers from its caches, so a reply can repeat or even predate what's already
+    // on screen; applying it would pull every aircraft back and then jump it forward again.
+    let lastFeedNowMs = 0;
+    let lastFeedAreaKey = "";
     let refreshTimer = null;
 
     let selectedIncidentId = null;
@@ -277,9 +282,21 @@
         };
     }
 
-    function scheduleAircraftGlide(id, marker, lat, lon, trackDeg, gsKts) {
+    function scheduleAircraftGlide(id, marker, lat, lon, trackDeg, gsKts, fixAgeSec) {
         if (!marker) return;
         const now = performance.now();
+        const existingAnim = aircraftAnimations.get(id);
+
+        // Same position as the fix we're already gliding from: the feed hasn't heard this
+        // aircraft again yet. Keep projecting from the original fix time instead of restarting
+        // the clock, which would drag the aircraft back to where it was seconds ago.
+        if (existingAnim && existingAnim.marker === marker &&
+            Math.abs(existingAnim.fixLat - lat) < 1e-7 && Math.abs(existingAnim.fixLon - lon) < 1e-7) {
+            return;
+        }
+
+        // seen_pos: how many seconds old this position already was when the feed sent it.
+        const ageMs = Number.isFinite(Number(fixAgeSec)) ? Math.min(30, Math.max(0, Number(fixAgeSec))) * 1000 : 0;
         const currentLatLng = marker.getLatLng ? marker.getLatLng() : { lat, lon };
         const startLat = Number.isFinite(Number(currentLatLng.lat)) ? Number(currentLatLng.lat) : lat;
         const startLon = Number.isFinite(Number(currentLatLng.lng)) ? Number(currentLatLng.lng) : lon;
@@ -299,7 +316,7 @@
             curLon: startLon,
             fixLat: lat,
             fixLon: lon,
-            fixReceivedAt: now,
+            fixReceivedAt: now - ageMs,
             trackDeg: nextTrack,
             gsKts: nextGs
         });
@@ -3598,7 +3615,7 @@
                 }
             }
 
-            scheduleAircraftGlide(id, marker, lat, lon, mergedAc.track, mergedAc.gs);
+            scheduleAircraftGlide(id, marker, lat, lon, mergedAc.track, mergedAc.gs, ac.seen_pos);
 
             if (acxPopupState && acxPopupState.id === id) {
                 acxFillAircraftPopup(acxPopupState.el, id);
@@ -4327,6 +4344,21 @@
 
             const isStale = Boolean(data && data.stale);
             const sourceName = (data && data.source) || "ADS-B Worker";
+
+            // Skip a reply that is the same snapshot (or an older one) than what is already shown.
+            const areaKey = url;
+            if (areaKey !== lastFeedAreaKey) {
+                lastFeedAreaKey = areaKey;
+                lastFeedNowMs = 0;
+            }
+            const feedNowMs = Number(data && data.now);
+            if (Number.isFinite(feedNowMs) && feedNowMs > 0) {
+                if (feedNowMs <= lastFeedNowMs) {
+                    reportAircraftHealth(isStale ? "cached" : "live", `${rawList.length} aircraft via ${sourceName}`);
+                    return;
+                }
+                lastFeedNowMs = feedNowMs;
+            }
 
             if (!isStale && rawList.length > 0) {
                 writeAircraftSnapshot(rawList, coords.lat, coords.lon, true);

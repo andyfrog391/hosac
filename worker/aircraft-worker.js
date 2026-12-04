@@ -1,4 +1,4 @@
-// HOSAC aircraft worker — v1.3 (origin-locked to HOSAC)
+// HOSAC aircraft worker — v1.4 (origin-locked to HOSAC, near-live cache)
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
 //   /?lat=&lon=&dist=  or /aircraft?lat=&lon=&dist=   same, query-string form
@@ -14,6 +14,9 @@ const feedBlockedReason = new Map();
 // data when every upstream feed is failing.
 const memoryCache = new Map();
 const MEMORY_FRESH_MS = 10 * 1000;
+// The main map polls every 3.5 s and animates between fixes, so the circle route must
+// hand out near-live data: a 10-15 s old copy makes every aircraft jump back, then forward.
+const CIRCLE_FRESH_MS = 2500;
 const MEMORY_STALE_MAX_MS = 10 * 60 * 1000;
 const MEMORY_MAX_ENTRIES = 80;
 
@@ -402,7 +405,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.3",
+        version: "1.4",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         cooldowns: Object.fromEntries(
@@ -499,9 +502,9 @@ async function handleRequest(request, env, ctx) {
       }
 
       const mem = memoryCache.get(memKey);
-      if (mem && Date.now() - mem.savedAt < MEMORY_FRESH_MS) {
+      if (mem && Date.now() - mem.savedAt < CIRCLE_FRESH_MS) {
         return jsonResponse(mem.payload, 200, {
-          "Cache-Control": "public, max-age=10",
+          "Cache-Control": "public, max-age=2",
           "X-HOSAC-Cache": "MEMORY"
         });
       }
@@ -528,7 +531,7 @@ async function handleRequest(request, env, ctx) {
         } catch (_) {}
       }
 
-      const raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 15, cacheEverything: true }, timeoutMs);
+      const raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs);
       const errors = raced.errors;
 
       if (raced.res) {
@@ -543,7 +546,7 @@ async function handleRequest(request, env, ctx) {
         rememberGood(memKey, payload);
 
         const freshResp = jsonResponse(payload, 200, {
-          "Cache-Control": "public, max-age=15",
+          "Cache-Control": "public, max-age=2",
           "X-HOSAC-Cache": "MISS"
         });
 

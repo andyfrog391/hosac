@@ -769,7 +769,47 @@
     return localStorage.getItem(MARITIME_EVENING_KEY) !== "0";
   }
 
-  function buildVesselFinderUrl(viewKey) {
+  // ---- Single-ship tracking (VesselFinder embed: mmsi / imo + 24 h track line) ----
+  const MARITIME_TRACK_KEY = "hosac_maritime_track_v1";   // { kind: "mmsi"|"imo", id, name }
+  const MARITIME_SAVED_KEY = "hosac_maritime_saved_v1";   // [{ kind, id, name }]
+  const MARITIME_SAVED_MAX = 30;
+
+  function readMaritimeJson(key, fallback) {
+    try {
+      const v = JSON.parse(localStorage.getItem(key));
+      return v == null ? fallback : v;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  // 9 digits = MMSI (what every AIS message carries), 7 digits = IMO (the hull number).
+  function parseShipNumber(raw) {
+    const digits = String(raw || "").replace(/\D/g, "");
+    if (/^\d{9}$/.test(digits)) return { kind: "mmsi", id: digits };
+    if (/^\d{7}$/.test(digits)) return { kind: "imo", id: digits };
+    return null;
+  }
+
+  function isValidShip(s) {
+    return s && (s.kind === "mmsi" || s.kind === "imo") && parseShipNumber(s.id) && parseShipNumber(s.id).kind === s.kind;
+  }
+
+  function getTrackedShip() {
+    const s = readMaritimeJson(MARITIME_TRACK_KEY, null);
+    return isValidShip(s) ? s : null;
+  }
+
+  function getSavedShips() {
+    const list = readMaritimeJson(MARITIME_SAVED_KEY, []);
+    return Array.isArray(list) ? list.filter(isValidShip).slice(0, MARITIME_SAVED_MAX) : [];
+  }
+
+  function shipLabel(s) {
+    return s.name ? s.name : `${s.kind.toUpperCase()} ${s.id}`;
+  }
+
+  function buildVesselFinderUrl(viewKey, ship) {
     const view = MARITIME_VIEWS[viewKey] || MARITIME_VIEWS.near;
     let lat = view.lat, lon = view.lon;
     if (viewKey === "near") {
@@ -777,16 +817,18 @@
       lat = Number.isFinite(Number(loc.lat)) && loc.lat != null ? Number(loc.lat) : 54.6;
       lon = Number.isFinite(Number(loc.lon)) && loc.lon != null ? Number(loc.lon) : -3.5;
     }
-    // Same parameters VesselFinder's own aismap.js widget sends.
+    // Same parameters VesselFinder's own aismap.js widget sends. When following one ship it
+    // sends the position fields as "undefined" and the map centres on the ship itself.
     const ref = /^file:/i.test(location.href) ? "testingonly" : location.href;
     const params = [
-      `zoom=${view.zoom}`,
-      `lat=${lat.toFixed(4)}`,
-      `lon=${lon.toFixed(4)}`,
+      ship ? "zoom=undefined" : `zoom=${view.zoom}`,
+      ship ? "lat=undefined" : `lat=${lat.toFixed(4)}`,
+      ship ? "lon=undefined" : `lon=${lon.toFixed(4)}`,
       "width=100%25",
       "height=600",
       "names=true",
-      "track=false",
+      ...(ship ? [`${ship.kind}=${ship.id}`] : []),
+      `track=${ship ? "true" : "false"}`,
       "fleet=false",
       "fleet_name=false",
       "fleet_hide_old_positions=false",
@@ -809,8 +851,36 @@
 
   function renderTransportOverlay(container) {
     const viewKey = getMaritimeView();
+    const tracked = getTrackedShip();
+    const saved = getSavedShips();
+    const isSaved = (s) => saved.some((x) => x.kind === s.kind && x.id === s.id);
+    const inputStyle = "padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12px;";
+    const chipBase = "display:inline-flex;align-items:center;gap:4px;border-radius:999px;font-size:11px;font-weight:600;padding:3px 4px 3px 10px;";
+
+    const savedChip = (s, i) => {
+      const active = tracked && tracked.kind === s.kind && tracked.id === s.id;
+      return `<span style="${chipBase}${active
+        ? "background:#164e63;border:1px solid #22d3ee;color:#ecfeff;"
+        : "background:#0f172a;border:1px solid #475569;color:#cbd5e1;"}">
+          <button type="button" data-ship-track="${i}" title="Track ${escapeHtml(s.kind.toUpperCase())} ${escapeHtml(s.id)}"
+            style="background:none;border:0;color:inherit;font:inherit;cursor:pointer;padding:0;">🚢 ${escapeHtml(shipLabel(s))}</button>
+          <button type="button" data-ship-remove="${i}" title="Remove from saved ships" aria-label="Remove ${escapeHtml(shipLabel(s))}"
+            style="background:none;border:0;color:#64748b;cursor:pointer;padding:0 4px;font-size:12px;">✕</button>
+        </span>`;
+    };
+
+    const trackBanner = tracked ? `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:6px 10px;border-radius:8px;background:#083344;border:1px solid #0e7490;">
+          <span style="font-size:12px;font-weight:700;color:#a5f3fc;">🎯 TRACKING · ${escapeHtml(shipLabel(tracked))}</span>
+          <span style="font-size:11px;color:#67e8f9;">${escapeHtml(tracked.kind.toUpperCase())} ${escapeHtml(tracked.id)} · last 24 h track</span>
+          <span style="font-size:11px;color:#94a3b8;" title="VesselFinder falls back to a world view when it has no recent position for the number">Whole world showing? No recent position for this ship.</span>
+          <span style="flex:1 1 auto;"></span>
+          ${isSaved(tracked) ? "" : `<button type="button" id="v2-ship-save-current" style="${ACTION_BTN_STYLE}">☆ Save ship</button>`}
+          <button type="button" id="v2-ship-stop" style="${ACTION_BTN_STYLE}">✕ Stop tracking</button>
+        </div>` : "";
+
     const tabBtn = (key) => {
-      const active = key === viewKey;
+      const active = !tracked && key === viewKey;
       return `<button type="button" class="v2-maritime-tab" data-maritime-view="${key}"
         style="${ACTION_BTN_STYLE}${active ? "background:#0e7490;border-color:#22d3ee;color:#ecfeff;" : ""}"
         aria-pressed="${active}">${MARITIME_VIEWS[key].label}</button>`;
@@ -824,13 +894,27 @@
           <button type="button" id="v2-maritime-evening" style="${ACTION_BTN_STYLE}"></button>
           <a href="https://www.vesselfinder.com" target="_blank" rel="noopener" style="${ACTION_BTN_STYLE}text-decoration:none;">Open VesselFinder ↗</a>
         </div>
-        <div style="position:relative;flex:1 1 auto;min-height:420px;border-radius:8px;overflow:hidden;border:1px solid #334155;background:#020617;">
+        <form id="v2-ship-form" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0;" autocomplete="off">
+          <span style="font-size:11px;font-weight:700;color:#94a3b8;">TRACK A SHIP</span>
+          <input id="v2-ship-number" type="text" inputmode="numeric" placeholder="MMSI (9 digits) or IMO (7)" style="width:190px;${inputStyle}">
+          <input id="v2-ship-name" type="text" placeholder="Name (optional)" maxlength="40" style="width:150px;${inputStyle}">
+          <button type="submit" style="${ACTION_BTN_STYLE}">🎯 Track</button>
+          <button type="button" id="v2-ship-save" style="${ACTION_BTN_STYLE}">☆ Save</button>
+          <span id="v2-ship-msg" style="font-size:11px;color:#fca5a5;"></span>
+        </form>
+        ${saved.length ? `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span style="font-size:11px;font-weight:700;color:#94a3b8;">SAVED</span>
+          ${saved.map(savedChip).join("")}
+        </div>` : ""}
+        ${trackBanner}
+        <div style="position:relative;flex:1 1 auto;min-height:380px;border-radius:8px;overflow:hidden;border:1px solid #334155;background:#020617;">
           <iframe id="v2-maritime-frame" title="Live AIS ship map (VesselFinder)"
-            src="${escapeHtml(buildVesselFinderUrl(viewKey))}"
+            src="${escapeHtml(buildVesselFinderUrl(viewKey, tracked))}"
             allow="fullscreen"
             style="position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#020617;"></iframe>
         </div>
-        <p style="margin:0;font-size:11px;color:#94a3b8;">Live AIS map by VesselFinder. Click a ship for its details. Many warships switch AIS off, so naval vessels will often be missing.</p>
+        <p style="margin:0;font-size:11px;color:#94a3b8;">Live AIS map by VesselFinder. Click a ship to see its details, including its MMSI for tracking. Many warships switch AIS off, so naval vessels will often be missing.</p>
       </div>`;
 
     const frame = container.querySelector("#v2-maritime-frame");
@@ -845,9 +929,85 @@
     container.querySelectorAll("[data-maritime-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
         localStorage.setItem(MARITIME_VIEW_KEY, btn.getAttribute("data-maritime-view"));
+        localStorage.removeItem(MARITIME_TRACK_KEY); // picking an area view ends ship tracking
         renderTransportOverlay(container);
       });
     });
+
+    const numberEl = container.querySelector("#v2-ship-number");
+    const nameEl = container.querySelector("#v2-ship-name");
+    const msgEl = container.querySelector("#v2-ship-msg");
+
+    const readEntry = () => {
+      const parsed = parseShipNumber(numberEl.value);
+      if (!parsed) {
+        msgEl.textContent = "Enter a 9-digit MMSI or a 7-digit IMO number.";
+        numberEl.focus();
+        return null;
+      }
+      const name = nameEl.value.trim().slice(0, 40);
+      return name ? { ...parsed, name } : parsed;
+    };
+
+    const saveShip = (ship) => {
+      const list = getSavedShips().filter((s) => !(s.kind === ship.kind && s.id === ship.id));
+      list.unshift(ship);
+      localStorage.setItem(MARITIME_SAVED_KEY, JSON.stringify(list.slice(0, MARITIME_SAVED_MAX)));
+    };
+
+    const trackShip = (ship) => {
+      localStorage.setItem(MARITIME_TRACK_KEY, JSON.stringify(ship));
+      renderTransportOverlay(container);
+    };
+
+    container.querySelector("#v2-ship-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const ship = readEntry();
+      if (!ship) return;
+      // Re-tracking a saved ship by number keeps its saved name.
+      const known = getSavedShips().find((s) => s.kind === ship.kind && s.id === ship.id);
+      trackShip(!ship.name && known && known.name ? { ...ship, name: known.name } : ship);
+    });
+
+    container.querySelector("#v2-ship-save").addEventListener("click", () => {
+      const ship = readEntry();
+      if (!ship) return;
+      saveShip(ship);
+      renderTransportOverlay(container);
+    });
+
+    container.querySelectorAll("[data-ship-track]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ship = saved[Number(btn.getAttribute("data-ship-track"))];
+        if (ship) trackShip(ship);
+      });
+    });
+
+    container.querySelectorAll("[data-ship-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ship = saved[Number(btn.getAttribute("data-ship-remove"))];
+        if (!ship) return;
+        const list = getSavedShips().filter((s) => !(s.kind === ship.kind && s.id === ship.id));
+        localStorage.setItem(MARITIME_SAVED_KEY, JSON.stringify(list));
+        renderTransportOverlay(container);
+      });
+    });
+
+    const stopBtn = container.querySelector("#v2-ship-stop");
+    if (stopBtn) {
+      stopBtn.addEventListener("click", () => {
+        localStorage.removeItem(MARITIME_TRACK_KEY);
+        renderTransportOverlay(container);
+      });
+    }
+
+    const saveCurrentBtn = container.querySelector("#v2-ship-save-current");
+    if (saveCurrentBtn && tracked) {
+      saveCurrentBtn.addEventListener("click", () => {
+        saveShip(tracked);
+        renderTransportOverlay(container);
+      });
+    }
   }
 
   function renderLocationOverlay(container) {

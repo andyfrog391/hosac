@@ -71,6 +71,8 @@
     return m ? Number(m[1]) * 60 + Number(m[2]) : null;
   };
 
+  const trainKey = (s) => s.serviceId || `${s.std}|${s.destination}`;
+
   function statusOf(svc) {
     if (svc.cancelled || /cancel/i.test(svc.etd || "")) return { text: "Cancelled", color: "#f87171", late: null };
     const etd = String(svc.etd || "").trim();
@@ -99,9 +101,11 @@
       const crs = chosenCrs();
       return `<div style="padding:12px;border:1px dashed #475569;border-radius:8px;color:#cbd5e1;font-size:12px;line-height:1.5;">
         ${notSetUp
-          ? `<b style="color:#fbbf24;">Live departures aren't switched on yet.</b><br>They need HOSAC's rail worker and a free National Rail data key (Rail Data Marketplace). Until then, use the National Rail board:`
+          ? `<b style="color:#fbbf24;">Live departures aren't switched on yet.</b><br>They need HOSAC's rail worker (hosac-rail) with a Realtime Trains token or a National Rail data key. Until then, use the National Rail board:`
           : lastError === "bad-key"
-            ? `<b style="color:#f87171;">National Rail refused the data key.</b><br>Check the RDM_LDB_KEY secret on the hosac-rail worker. Meanwhile:`
+            ? `<b style="color:#f87171;">The train data service refused HOSAC's key.</b><br>Check the RTT_TOKEN / RDM_LDB_KEY secret on the hosac-rail worker. Meanwhile:`
+            : lastError === "rate-limited"
+            ? `<b style="color:#fbbf24;">Too many requests to the train data service this hour.</b> HOSAC will try again shortly. Meanwhile:`
             : `<b style="color:#f87171;">Couldn't get live departures just now.</b> HOSAC will try again in a minute. Meanwhile:`}
         <div style="margin-top:8px;"><a href="https://www.nationalrail.co.uk/live-trains/departures/${esc(crs.toLowerCase())}/" target="_blank" rel="noopener" style="${BTN}">National Rail departures ↗</a></div>
       </div>`;
@@ -123,17 +127,20 @@
       return `<tr data-rail-row="${i}" style="cursor:pointer;border-top:1px solid #1e293b;${s.cancelled ? "opacity:0.75;" : ""}">
           <td style="padding:6px 6px;font-weight:800;font-variant-numeric:tabular-nums;color:#f8fafc;${s.cancelled ? "text-decoration:line-through;" : ""}">${esc(s.std || "")}</td>
           <td style="padding:6px 6px;">
-            <div style="font-weight:700;color:#f8fafc;">${esc(s.destination || "—")}${s.via ? ` <span style="font-weight:500;color:#94a3b8;">${esc(s.via)}</span>` : ""}</div>
+            <div style="font-weight:700;color:#f8fafc;">${s.bus ? "🚌 " : ""}${esc(s.destination || "—")}${s.via ? ` <span style="font-weight:500;color:#94a3b8;">${esc(s.via)}</span>` : ""}</div>
             <div style="font-size:10px;color:#64748b;">${esc(s.operator || "")}</div>
           </td>
           <td style="padding:6px 6px;text-align:center;font-weight:700;color:#e2e8f0;">${esc(s.platform || "–")}</td>
-          <td style="padding:6px 6px;font-weight:700;color:${st.color};white-space:nowrap;">${esc(st.text)}</td>
+          <td style="padding:6px 6px;font-weight:700;color:${st.color};white-space:nowrap;">${esc(st.text)}${s.liveStatus && !s.cancelled ? `<div style="font-size:10px;font-weight:600;color:#7dd3fc;">${esc(s.liveStatus)}</div>` : ""}</td>
           <td style="padding:6px 6px;white-space:nowrap;color:#cbd5e1;" title="${s.coaches ? `${s.coaches} coaches` : "Coach count not reported"}">${s.coaches ? `${s.coaches} 🚃` : "–"}${busy ? `<div style="font-size:10px;color:${busy.c};">${busy.t}</div>` : ""}</td>
         </tr>
         ${open ? `<tr><td></td><td colspan="4" style="padding:2px 6px 8px;font-size:11px;color:#cbd5e1;line-height:1.5;">
           ${reason ? `<div style="color:${s.cancelled ? "#fca5a5" : "#fde68a"};margin-bottom:3px;">${esc(reason)}</div>` : ""}
           ${s.origin ? `<div style="color:#94a3b8;">From ${esc(s.origin)}</div>` : ""}
-          ${calling ? `<div><span style="color:#94a3b8;">Calling at:</span> ${calling}</div>` : ""}
+          ${calling ? `<div><span style="color:#94a3b8;">Calling at:</span> ${calling}</div>`
+            : s.callingState === "loading" ? `<div style="color:#94a3b8;">Loading calling points…</div>`
+            : s.callingState === "failed" ? `<div style="color:#94a3b8;">Calling points aren't available right now.</div>` : ""}
+          ${s.bus ? `<div style="color:#fbbf24;">Replacement bus, not a train.</div>` : ""}
           ${s.coaches ? `<div style="color:#94a3b8;">${s.coaches} coaches${s.loading != null ? ` · about ${s.loading}% full` : ""}</div>` : ""}
         </td></tr>` : ""}`;
     }).join("");
@@ -145,7 +152,7 @@
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
-      <div style="font-size:10px;color:#64748b;margin-top:4px;">Tap a train for calling points and reasons for delays.${updated && !isNaN(updated) ? ` Updated ${updated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : ""}</div>`;
+      <div style="font-size:10px;color:#64748b;margin-top:4px;">Tap a train for calling points and reasons for delays. Data: ${b.source === "rtt" ? "Realtime Trains" : "National Rail Enquiries"}.${updated && !isNaN(updated) ? ` Updated ${updated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : ""}</div>`;
   }
 
   function paintBoard() {
@@ -158,7 +165,29 @@
       const i = Number(tr.getAttribute("data-rail-row"));
       expanded = expanded === i ? null : i;
       paintBoard();
+      if (expanded === i) loadCalling(lastBoard && lastBoard.services ? lastBoard.services[i] : null);
     }));
+  }
+
+  // Realtime Trains boards don't include calling points; fetch them for a train when it's tapped.
+  async function loadCalling(svc) {
+    if (!svc || !svc.serviceId || (svc.callingAt && svc.callingAt.length) || svc.callingState) return;
+    svc.callingState = "loading";
+    paintBoard();
+    try {
+      const crs = lastBoard.crs || chosenCrs();
+      const res = await fetch(`${RAIL_WORKER_URL}/?crs=${encodeURIComponent(crs)}&service=${encodeURIComponent(svc.serviceId)}`, { cache: "no-store" });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.ok) {
+        svc.callingAt = data.callingAt || [];
+        svc.callingState = svc.callingAt.length ? "done" : "failed";
+      } else {
+        svc.callingState = "failed";
+      }
+    } catch (_) {
+      svc.callingState = "failed";
+    }
+    paintBoard();
   }
 
   async function loadBoard() {
@@ -171,6 +200,18 @@
       const data = await res.json().catch(() => null);
       if (crs !== chosenCrs()) return; // station changed while loading
       if (res.ok && data && data.ok) {
+        // Keep an opened train open (and its calling points) across the minute-by-minute refresh.
+        const prev = new Map(((lastBoard && lastBoard.services) || []).map((s) => [trainKey(s), s]));
+        const openKey = expanded != null && lastBoard && lastBoard.services && lastBoard.services[expanded] ? trainKey(lastBoard.services[expanded]) : null;
+        for (const s of data.services || []) {
+          const old = prev.get(trainKey(s));
+          if (old && (!s.callingAt || !s.callingAt.length) && old.callingAt && old.callingAt.length) {
+            s.callingAt = old.callingAt;
+            s.callingState = old.callingState;
+          }
+        }
+        const idx = openKey ? (data.services || []).findIndex((s) => trainKey(s) === openKey) : -1;
+        expanded = idx >= 0 ? idx : null;
         lastBoard = data;
         lastError = null;
       } else {
@@ -255,7 +296,7 @@
         </div>
         <div id="v2-rail-board" style="flex:1 1 55%;min-height:180px;overflow-y:auto;border:1px solid #334155;border-radius:8px;padding:6px;background:#020617;">${boardHtml()}</div>
         <div id="v2-rail-map" style="flex:1 1 45%;min-height:180px;border:1px solid #334155;border-radius:8px;overflow:hidden;background:#020617;"></div>
-        <p style="margin:0;font-size:10px;color:#64748b;">Departures: National Rail Enquiries (Rail Data Marketplace). Stations: uk-railway-stations (ODbL) by David Wheatley &amp; Trainline EU. Track map: OpenRailwayMap.</p>
+        <p style="margin:0;font-size:10px;color:#64748b;">Departures: Realtime Trains or National Rail Enquiries. Stations: uk-railway-stations (ODbL) by David Wheatley &amp; Trainline EU. Track map: OpenRailwayMap.</p>
       </div>`;
 
     container.querySelectorAll("[data-rail-crs]").forEach((b) => b.addEventListener("click", () => choose(b.getAttribute("data-rail-crs"))));

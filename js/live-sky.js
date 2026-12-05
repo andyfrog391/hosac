@@ -23,6 +23,7 @@
   const SKY_RECALC_MS = 1000;          // sky positions (Earth turns 0.004°/s, so 1 s is plenty)
   const AIRCRAFT_RECALC_MS = 1000;
   const SENSOR_TIMEOUT_MS = 3000;       // no sensor reading by then → assume no sensors
+  const STUCK_SENSOR_MS = 2500;         // readings that haven't changed by then → sensor not working
   const POINT_FOV_DEFAULT = 65;
   const CHART_FOV_DEFAULT = 100;
   const FOV_MIN = 15;
@@ -486,6 +487,21 @@
     }
     if (!Number.isFinite(alpha) || !Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;
 
+    // Real sensors always jitter a little. Readings that never change (often all zeros) mean the
+    // tablet has no working compass/gyroscope, so the view would be stuck: spot that and fall back.
+    const raw = `${alpha},${e.beta},${e.gamma}`;
+    const nowMs = Date.now();
+    if (raw !== sensor.lastRaw) {
+      sensor.lastRaw = raw;
+      sensor.changes = (sensor.changes || 0) + 1;
+    }
+    if (!sensor.firstAt) sensor.firstAt = nowMs;
+    if (sensor.changes < 3 && nowMs - sensor.firstAt > STUCK_SENSOR_MS) {
+      sensorUnavailable("This tablet's motion sensor isn't reporting movement (it may not have a compass or gyroscope). Showing the chart: drag to look around, and use the compass strip to line it up.", 12000);
+      return;
+    }
+    if (sensor.changes < 3) return; // wait until the readings show they are live
+
     const a = alpha * DEG, b = e.beta * DEG, g = e.gamma * DEG;
     const cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
     const X = [cA * cG - sA * sB * sG, sA * cG + cA * sB * sG, -cB * sG]; // device right
@@ -514,22 +530,34 @@
       sensorUnavailable("Motion sensors need HOSAC opened over https://");
       return;
     }
+    // Listen straight away: Android browsers send readings without asking. iPhone/iPad Safari (and
+    // some newer browsers) only do so after a tap to allow it, so that is offered if nothing arrives.
     const needsPermission = typeof window.DeviceOrientationEvent.requestPermission === "function";
-    if (needsPermission && !sensor.permissionAsked) {
-      setMessage("Tap here to allow motion sensors", () => {
-        sensor.permissionAsked = true;
-        window.DeviceOrientationEvent.requestPermission().then((r) => {
-          if (r === "granted") { setMessage(""); startSensors(); } else sensorUnavailable("Motion sensor permission was refused");
-        }).catch(() => sensorUnavailable("Motion sensor permission was refused"));
-      });
-      return;
-    }
     sensor.listening = true;
+    sensor.lastRaw = null;
+    sensor.changes = 0;
+    sensor.firstAt = 0;
     const evt = "ondeviceorientationabsolute" in window ? "deviceorientationabsolute" : "deviceorientation";
     window.addEventListener(evt, onOrientation);
+    const giveUp = (text) => { if (!sensor.got) sensorUnavailable(text); };
     clearTimeout(sensor.timer);
     sensor.timer = setTimeout(() => {
-      if (!sensor.got) sensorUnavailable("No motion sensors on this device. Drag to look around.");
+      if (sensor.got) return;
+      if (needsPermission && !sensor.permissionAsked) {
+        setMessage("Tap here to allow motion sensors", () => {
+          sensor.permissionAsked = true;
+          clearTimeout(sensor.timer);
+          window.DeviceOrientationEvent.requestPermission().then((r) => {
+            if (r !== "granted") return sensorUnavailable("Motion sensor permission was refused");
+            setMessage("");
+            sensor.timer = setTimeout(() => giveUp("No motion sensor readings on this device. Drag to look around."), SENSOR_TIMEOUT_MS);
+          }).catch(() => sensorUnavailable("Motion sensor permission was refused"));
+        });
+        // Don't sit waiting for a tap forever.
+        sensor.timer = setTimeout(() => giveUp("No motion sensor readings. Showing the chart: drag to look around."), 15000);
+        return;
+      }
+      giveUp("No motion sensors on this device. Drag to look around.");
     }, SENSOR_TIMEOUT_MS);
   }
 
@@ -540,14 +568,16 @@
     clearTimeout(sensor.timer);
   }
 
-  function sensorUnavailable(text) {
+  function sensorUnavailable(text, showMs) {
     stopSensors();
     sensor.failed = true;
+    sensor.got = false;
+    sensor.f = sensor.u = null;
     prefs.mode = "chart";
     savePrefs();
     syncHud();
     setMessage(text);
-    setTimeout(() => setMessage(""), 6000);
+    setTimeout(() => setMessage(""), showMs || 6000);
     dirty = true;
   }
 
@@ -797,16 +827,35 @@
       flush();
     }
 
-    // Cardinal points
+    // Cardinal points, standing just above the treeline with a short marker down to the horizon,
+    // so the chart can be lined up with the real view.
     ctx.textAlign = "center";
-    ctx.textBaseline = "top";
+    ctx.textBaseline = "bottom";
+    ctx.lineJoin = "round";
     for (let i = 0; i < 8; i++) {
-      const p = project(enuFromAzAlt(i * 45, -1));
-      if (!p || p[0] < -20 || p[0] > cssW + 20 || p[1] < -20 || p[1] > cssH + 20) continue;
+      const az = i * 45;
+      const top = TREELINE[Math.round(az * 2) % 720];
+      const p = project(enuFromAzAlt(az, top + 0.4));
+      const h = project(enuFromAzAlt(az, 0));
+      if (!p || p[0] < -20 || p[0] > cssW + 20 || p[1] < -40 || p[1] > cssH + 20) continue;
       const main = i % 2 === 0;
-      ctx.font = `${main ? 700 : 600} ${main ? 15 : 12}px system-ui, sans-serif`;
-      ctx.fillStyle = i === 0 ? "#f87171" : "rgba(187, 247, 208, 0.75)";
-      ctx.fillText(CARDINALS[i], p[0], p[1] + 5);
+      const colour = i === 0 ? "#f87171" : prefs.red ? "rgba(252, 165, 165, 0.9)" : "rgba(220, 252, 231, 0.92)";
+      if (h) {
+        ctx.strokeStyle = colour;
+        ctx.globalAlpha = 0.6;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(h[0], h[1]);
+        ctx.lineTo(p[0], p[1] - 1);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.font = `${main ? 800 : 700} ${main ? 17 : 13}px system-ui, sans-serif`;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+      ctx.lineWidth = 3;
+      ctx.strokeText(CARDINALS[i], p[0], p[1] - 2);
+      ctx.fillStyle = colour;
+      ctx.fillText(CARDINALS[i], p[0], p[1] - 2);
     }
   }
 
@@ -1285,6 +1334,62 @@
     ctx.stroke();
   }
 
+  // Compass strip along the bottom: the direction you're facing, always on screen (even looking
+  // high up, when the horizon labels are out of view). Shows 45° either side of the centre.
+  function drawCompassStrip() {
+    const W = Math.min(440, cssW - 40);
+    if (W < 160) return;
+    const H = 30;
+    const x0 = CX - W / 2;
+    const y0 = cssH - H - (cssW < 900 ? 78 : 12); // clear of the readout and pass banner on narrow screens
+    const d = azAltFromEnu(cam.f);
+    const head = ((d.az % 360) + 360) % 360;
+    const span = 45, pxPerDeg = W / (span * 2);
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 4, 4, 0.72)";
+    ctx.strokeStyle = "rgba(248, 113, 113, 0.4)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x0, y0, W, H, 8); else ctx.rect(x0, y0, W, H);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.rect(x0 + 1, y0, W - 2, H);
+    ctx.clip();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const first = Math.ceil((head - span - 5) / 5) * 5;
+    for (let a = first; a <= head + span + 5; a += 5) {
+      const x = CX + (a - head) * pxPerDeg;
+      const az = ((a % 360) + 360) % 360;
+      const card = az % 45 === 0;
+      const major = az % 15 === 0;
+      ctx.strokeStyle = "rgba(252, 165, 165, 0.55)";
+      ctx.beginPath();
+      ctx.moveTo(x, y0 + H);
+      ctx.lineTo(x, y0 + H - (card ? 9 : major ? 6 : 3));
+      ctx.stroke();
+      if (card) {
+        ctx.font = `${az % 90 === 0 ? 800 : 700} ${az % 90 === 0 ? 14 : 12}px system-ui, sans-serif`;
+        ctx.fillStyle = az === 0 ? "#f87171" : "#fecaca";
+        ctx.fillText(CARDINALS[az / 45], x, y0 + 11);
+      } else if (major) {
+        ctx.font = "600 10px system-ui, sans-serif";
+        ctx.fillStyle = "rgba(252, 165, 165, 0.75)";
+        ctx.fillText(String(az), x, y0 + 11);
+      }
+    }
+    ctx.restore();
+    // Centre pointer
+    ctx.fillStyle = "#f87171";
+    ctx.beginPath();
+    ctx.moveTo(CX - 6, y0 - 1);
+    ctx.lineTo(CX + 6, y0 - 1);
+    ctx.lineTo(CX, y0 + 7);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   function drawReticle() {
     if (prefs.mode !== "point") return;
     ctx.strokeStyle = "rgba(248, 113, 113, 0.55)";
@@ -1365,6 +1470,7 @@
     drawAircraft();
     drawSelectionRing();
     drawReticle();
+    drawCompassStrip();
     updateReadout();
     updatePassBanner(now);
     if (selected) refreshInfo();
@@ -1851,7 +1957,7 @@
         dirty = true;
         return;
       }
-      if (pts.size === 1 && prefs.mode === "chart") {
+      if (pts.size === 1 && (prefs.mode === "chart" || !sensor.got)) { // point mode can be dragged until the sensors take over
         const degPerPx = currentFov() / Math.max(cssW, cssH);
         prefs.chartAz = (((prefs.chartAz - (cur.x - prev.x) * degPerPx) % 360) + 360) % 360;
         prefs.chartAlt = Math.max(-30, Math.min(89, prefs.chartAlt + (cur.y - prev.y) * degPerPx));

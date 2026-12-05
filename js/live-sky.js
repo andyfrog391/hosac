@@ -1298,20 +1298,12 @@
     ctx.stroke();
   }
 
-  function render(now) {
-    if (!ctx || cssW < 10 || cssH < 10) return;
-    if (now - sky.at > SKY_RECALC_MS) recomputeSky(now);
-    if (now - aircraftAt > AIRCRAFT_RECALC_MS) recomputeAircraft(now);
-    if (now - satAt > SAT_RECALC_MS) recomputeSats(now);
-    updateCamera();
-
-    const fov = currentFov();
-    CX = cssW / 2;
-    CY = cssH / 2;
-    K = (Math.max(cssW, cssH) / 2) / Math.tan((fov / 2) * DEG);
-    hitTargets = [];
-
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // The sky layer (background, Milky Way, stars, lines, labels, ground, planets) only changes when
+  // the view moves or the sky is recomputed (once a second), so in chart mode it is drawn once into
+  // an offscreen canvas and reused; only satellites, aircraft and the selection are redrawn on top.
+  // This keeps a wall-mounted tablet cool when it shows the sky all night.
+  let baseCan = null, baseCtx = null, baseKey = "", baseHits = [];
+  function drawSkyLayer(fov) {
     if (prefs.red) {
       ctx.fillStyle = skyColour(); // near-black: protects night vision
       ctx.fillRect(0, 0, cssW, cssH);
@@ -1326,6 +1318,49 @@
     drawConstellationLabels(fov);
     drawGround();
     drawBodies(fov);
+  }
+
+  function render(now) {
+    if (!ctx || cssW < 10 || cssH < 10) return;
+    if (now - sky.at > SKY_RECALC_MS) recomputeSky(now);
+    if (now - aircraftAt > AIRCRAFT_RECALC_MS) recomputeAircraft(now);
+    if (now - satAt > SAT_RECALC_MS) recomputeSats(now);
+    updateCamera();
+
+    const fov = currentFov();
+    CX = cssW / 2;
+    CY = cssH / 2;
+    K = (Math.max(cssW, cssH) / 2) / Math.tan((fov / 2) * DEG);
+    hitTargets = [];
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    if (prefs.mode === "point" && sensor.got) {
+      drawSkyLayer(fov); // the view moves every frame anyway
+    } else {
+      const key = [cssW, cssH, dpr, fov, cam.f.join(), cam.u.join(), sky.at, prefs.vis, prefs.lines, prefs.labels, prefs.red,
+        selected ? `${selected.kind}:${selected.key}` : ""].join("|");
+      if (!baseCan || baseCan.width !== canvas.width || baseCan.height !== canvas.height) {
+        baseCan = document.createElement("canvas");
+        baseCan.width = canvas.width;
+        baseCan.height = canvas.height;
+        baseCtx = baseCan.getContext("2d");
+        baseKey = "";
+      }
+      if (key !== baseKey) {
+        const mainCtx = ctx;
+        ctx = baseCtx;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawSkyLayer(fov);
+        ctx = mainCtx;
+        baseKey = key;
+        baseHits = hitTargets.slice();
+      } else {
+        hitTargets = baseHits.slice();
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(baseCan, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     drawSatellites(now, fov);
     drawAircraft();
     drawSelectionRing();
@@ -1339,8 +1374,9 @@
     rafId = null;
     if (!running) return;
     const now = Date.now();
-    // Sensor mode redraws at ~30 fps; chart mode only when something changed, plus once a second.
-    const interval = prefs.mode === "point" && sensor.got ? 33 : (dirty ? 16 : (satsMoving ? 100 : 1000));
+    // Sensor mode redraws at ~30 fps; chart mode when something changed, 4 fps while satellites
+    // cross the view (they move ~0.5°/s, so that is smooth enough), otherwise once a second.
+    const interval = prefs.mode === "point" && sensor.got ? 33 : (dirty ? 16 : (satsMoving ? 250 : 1000));
     if (ts - lastFrame >= interval) {
       lastFrame = ts;
       dirty = false;

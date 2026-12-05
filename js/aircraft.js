@@ -4531,6 +4531,17 @@
     window.closeUkMilWatch = closeUkMilWatch;
     window.closeAvioframeModal = closeAvioframeModal;
     window.startAircraftTracking = startAircraftTracking;
+    // From an alert: show one aircraft on the map (switching the filter if it would hide it) and
+    // follow it. Returns false if it isn't in the current feed.
+    window.focusAircraftOnMap = function (id) {
+        const key = String(id || "").trim().toUpperCase();
+        const meta = key ? aircraftMetaCache.get(key) : null;
+        if (!meta || !meta.ac) return false;
+        if (!acMatchesFilter(meta.ac)) applyFilter("all");
+        startAircraftTracking(key);
+        try { document.getElementById("aircraft-map")?.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+        return acxTrackedId === key;
+    };
     window.stopAircraftTracking = stopAircraftTracking;
     window.toggleFollowAircraft = toggleFollowAircraft;
     // Used by the Live Sky view so aircraft there use the same colours as on the main map.

@@ -983,15 +983,28 @@
     } catch (_) {}
   }
 
+  // UAVs close enough to sound the alarm (Settings: "Sound the UAV alarm when one is within").
+  // Others inside the aircraft circle are still listed and logged.
+  function uavAlarmKm() {
+    const km = Number(getAlertPrefs().uavAlarmKm);
+    return Number.isFinite(km) && km > 0 ? km : 30 * 1.609344;
+  }
+  function nearUavs() {
+    const lim = uavAlarmKm();
+    return uavAlerts.filter((u) => u.km == null || u.km <= lim);
+  }
+
   function currentAlertEvents() {
     return [
       ...aircraftAlerts.map((a) => ({
+        hex: a.hex || "",
         key: `ac:${a.id}`, kind: "ac", category: "aircraft", urgent: true, alarm: true,
         speech: `Aircraft emergency. ${a.callsign || "Unknown aircraft"}, squawk ${a.squawk}`,
         title: `✈ Aircraft emergency — ${a.squawk}`,
         body: [a.callsign || a.hex || "Aircraft", a.squawkLabel, a.range, a.alt != null ? `${a.alt} ft` : ""].filter(Boolean).join(" · ")
       })),
-      ...uavAlerts.map((u) => ({
+      ...nearUavs().map((u) => ({
+        hex: u.hex || "",
         key: `uav:${(u.hex || u.callsign || "").toUpperCase()}`, kind: "uav", category: "uav", urgent: false, alarm: true,
         speech: (() => { const m = /\(([\d.]+) mi\)/.exec(String(u.range || "")); return `Drone detected${m ? `, ${m[1]} miles away` : ""}.`; })(),
         title: "🛸 UAV detected",
@@ -1093,15 +1106,26 @@
     bannerEl.style.cssText = `position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2900;width:min(560px, calc(100% - 20px));padding:10px 12px;border-radius:10px;background:${bg};border:2px solid ${edge};box-shadow:0 8px 30px rgba(0,0,0,0.6);color:#f8fafc;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;`;
     bannerEl.innerHTML = `
       ${bannerItems.map((b, i) => `
-        <div style="display:flex;gap:8px;align-items:baseline;${i ? "margin-top:4px;opacity:0.8;font-size:12px;" : "font-size:14px;"}">
+        <div data-banner-row="${i}" style="display:flex;gap:8px;align-items:baseline;cursor:pointer;${i ? "margin-top:4px;opacity:0.8;font-size:12px;" : "font-size:14px;"}" title="${b.hex ? "Show it on the aircraft map" : "Open the alert"}">
           <strong style="white-space:nowrap;">${escHtml(b.title)}</strong>
           <span style="flex:1 1 auto;min-width:0;color:#e2e8f0;">${escHtml(b.body)}</span>
           <small style="color:#cbd5e1;">${escHtml(b.at)}</small>
         </div>`).join("")}
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
-        <button type="button" data-banner="view" style="background:${edge};color:#fff;border:0;border-radius:6px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer;">View</button>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap;">
+        ${top.hex ? `<button type="button" data-banner="map" style="background:${edge};color:#fff;border:0;border-radius:6px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer;">📍 Show on map</button>` : ""}
+        <button type="button" data-banner="view" style="background:${top.hex ? "rgba(255,255,255,0.12)" : edge};color:#fff;border:${top.hex ? "1px solid rgba(255,255,255,0.35)" : "0"};border-radius:6px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer;">Details</button>
         <button type="button" data-banner="dismiss" style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer;">Dismiss</button>
       </div>`;
+    // Tapping an alert line (or "Show on map") goes to that aircraft; other alerts open their list.
+    const openItem = (b) => {
+      dismissAlertBanner();
+      if (b.hex && showAircraftOnMap(b.hex)) return;
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.openOverlay === "function") window.HOSAC_V2.openOverlay("alerts", b.category);
+    };
+    bannerEl.querySelectorAll("[data-banner-row]").forEach((row) => {
+      row.addEventListener("click", () => openItem(bannerItems[Number(row.getAttribute("data-banner-row"))]));
+    });
+    bannerEl.querySelector('[data-banner="map"]')?.addEventListener("click", () => openItem(top));
     bannerEl.querySelector('[data-banner="view"]').addEventListener("click", () => {
       const cat = top.category;
       dismissAlertBanner();
@@ -1123,6 +1147,17 @@
   }
   window.dismissAlertBanner = dismissAlertBanner;
 
+  // Close whatever screen is open and follow this aircraft on the aircraft map.
+  function showAircraftOnMap(hex) {
+    if (typeof window.focusAircraftOnMap !== "function") return false;
+    try {
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.closeOverlay === "function") window.HOSAC_V2.closeOverlay();
+    } catch (_) {}
+    try { if (window.HOSACReplay) window.HOSACReplay.close(); } catch (_) {}
+    return Boolean(window.focusAircraftOnMap(hex));
+  }
+  window.showAircraftOnMap = showAircraftOnMap;
+
   // Settings → "Test Alert": plays the urgent tone and shows a sample notification.
   function testAlertSignal() {
     const prefs = getAlertPrefs();
@@ -1143,7 +1178,8 @@
     const acCount = aircraftAlerts.length;
     const uavCount = uavAlerts.length;
     const localCount = floodCount + wxCount;
-    const totalCount = floodCount + wxCount + acCount + uavCount;
+    const nearUavCount = nearUavs().length;
+    const totalCount = floodCount + wxCount + acCount + nearUavCount;
 
     const incidents = loadEmergencyIncidents();
     const unreviewedAcCount = incidents.filter((inc) => !inc.reviewed).length;
@@ -1164,7 +1200,7 @@
     } else {
       setText("alert-summary-aircraft", "0 Active");
     }
-    setText("alert-summary-uav", uavCount > 0 ? `${uavCount} UAV${uavCount === 1 ? "" : "s"}` : "0 Detected");
+    setText("alert-summary-uav", nearUavCount > 0 ? `${nearUavCount} UAV${nearUavCount === 1 ? "" : "s"} near` : uavCount > 0 ? `${uavCount} far` : "0 Detected");
     setText("alert-summary-local", localCount > 0 ? `${localCount} Local Alert${localCount === 1 ? "" : "s"}` : "Nominal");
     setText("nav-alert-count", totalCount);
 
@@ -1179,7 +1215,7 @@
       try { window.HOSAC_V2.setAlertStatus(status); } catch (_) {}
     }
 
-    updateCategoryButtonStyles(acCount, wxCount, floodCount, uavCount);
+    updateCategoryButtonStyles(acCount, wxCount, floodCount, nearUavCount);
     announceNewAlerts();
 
     // Refresh an open Alerts window when the set of alerts changes (not on every 3.5 s aircraft tick,
@@ -1463,6 +1499,7 @@
             type: "UAV Detected",
             alt: ac.alt_baro ?? ac.alt_geom ?? ac.altitude ?? null,
             lat: ac.lat, lon: ac.lon, gs: ac.gs, track: ac.track, desc: ac.desc || ac.t || "",
+            km: rangeInfo.km,
             range: rangeInfo.text
           });
         }
@@ -1482,6 +1519,7 @@
             type: i.type || "UAV Detected",
             alt: i.alt ?? null,
             lat: i.lat, lon: i.lon, gs: i.gs, track: i.track,
+            km: rangeInfo.km,
             range: rangeInfo.text
           });
         }

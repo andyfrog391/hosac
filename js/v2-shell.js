@@ -17,6 +17,7 @@
     floodRadiusKm: 12,
     weatherWarningRadiusKm: 30,
     alertSound: true,     // tone when a new alert appears
+    uavAlarmMi: 30,       // UAVs nearer than this sound the alarm; all inside the circle are logged
     alertNotify: false    // desktop notification (needs browser permission)
   };
 
@@ -572,6 +573,7 @@
             <div class="v2-list-card">
               <strong>${escapeHtml(a.callsign || a.hex || "Aircraft")}</strong> — ${escapeHtml(a.squawkLabel || a.type || "Emergency")}
               ${details ? ` <small>(${escapeHtml(details)})</small>` : ""}
+              ${a.hex ? `<button type="button" class="v2-show-on-map-btn" data-hex="${escapeHtml(a.hex)}" style="${ACTION_BTN_STYLE}margin-left:8px;">📍 Show on map</button>` : ""}
             </div>`;
         }).join("")
       : `<p>No active aircraft emergency squawks within range (7700 / 7600 / 7500 / 7400).</p>`;
@@ -591,7 +593,9 @@
     const activeHtml = uavList.length
       ? uavList.map((u) => {
           const details = [u.range, u.alt != null ? `${u.alt} ft` : null].filter(Boolean).join(" · ");
-          return `<div class="v2-list-card"><strong>${escapeHtml(u.callsign || u.hex || "UAV")}</strong> — Active now ${details ? `<small>(${escapeHtml(details)})</small>` : ""}</div>`;
+          const alarmKm = (window.HOSAC_V2 && window.HOSAC_V2.getAlertPrefs ? Number(window.HOSAC_V2.getAlertPrefs().uavAlarmKm) : 0) || 48.3;
+          const far = Number.isFinite(u.km) && u.km > alarmKm;
+          return `<div class="v2-list-card"><strong>${escapeHtml(u.callsign || u.hex || "UAV")}</strong> — Active now ${details ? `<small>(${escapeHtml(details)})</small>` : ""}${far ? ` <small style="opacity:0.7;">beyond the alarm distance</small>` : ""}${u.hex ? `<button type="button" class="v2-show-on-map-btn" data-hex="${escapeHtml(u.hex)}" style="${ACTION_BTN_STYLE}margin-left:8px;">📍 Show on map</button>` : ""}</div>`;
         }).join("")
       : `<p>No UAVs currently in range.</p>`;
 
@@ -751,6 +755,16 @@
         openIncidentReplay(incId);
         if (incId && typeof window.markEmergencyIncidentReviewed === "function") {
           window.markEmergencyIncidentReviewed(incId);
+        }
+      });
+    });
+
+    container.querySelectorAll(".v2-show-on-map-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof window.showAircraftOnMap === "function" && !window.showAircraftOnMap(btn.getAttribute("data-hex"))) {
+          btn.textContent = "Not in the live feed right now";
         }
       });
     });
@@ -1303,6 +1317,11 @@
           <span>Play an alert tone for new alerts</span>
         </label>
         <label class="v2-setting-row">
+          <span>Sound the UAV alarm when one is within</span>
+          <input type="number" id="opt-uav-alarm-mi" min="1" max="370" step="1" value="${state.settings.uavAlarmMi ?? 30}" style="width:64px;padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;"> <span>mi</span>
+        </label>
+        <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">UAVs further away (but inside the aircraft circle) are still logged with their tracks, without the alarm.</p>
+        <label class="v2-setting-row">
           <input type="checkbox" id="opt-alert-notify" ${state.settings.alertNotify ? "checked" : ""}>
           <span>Show desktop notifications for new alerts</span>
         </label>
@@ -1421,6 +1440,13 @@
       else notifyNote.textContent = "";
     };
     describeNotifyPermission();
+
+    document.getElementById("opt-uav-alarm-mi")?.addEventListener("change", (e) => {
+      const val = Math.max(1, Math.min(370, Math.round(Number(e.target.value)) || 30));
+      e.target.value = String(val);
+      state.settings.uavAlarmMi = val;
+      saveSettings();
+    });
 
     document.getElementById("opt-alert-sound")?.addEventListener("change", (e) => {
       state.settings.alertSound = Boolean(e.target.checked);
@@ -1748,7 +1774,8 @@
     setAlertStatus,
     getAlertPrefs: () => ({
       sound: state.settings.alertSound !== false,
-      notify: Boolean(state.settings.alertNotify)
+      notify: Boolean(state.settings.alertNotify),
+      uavAlarmKm: (Number(state.settings.uavAlarmMi) || 30) * 1.609344
     }),
     switchView,
     invalidateAllMaps,

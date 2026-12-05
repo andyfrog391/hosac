@@ -730,11 +730,6 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
   }
 }
 
-/* Rail map: darken the street map underneath; the railway lines on top keep their colours */
-.v2-rail-base {
-  filter: invert(0.92) hue-rotate(180deg) brightness(0.9) contrast(0.9);
-}
-
 .overlay-header {
   display: flex;
   align-items: center;

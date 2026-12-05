@@ -2,7 +2,6 @@
  *   - live departure board for a nearby station: times, delays, platforms, cancellations,
  *     number of coaches and how busy the train is (where the operator reports it)
  *   - nearest stations to the current GPS / locked location, plus a station search
- *   - railway map (OpenRailwayMap over OpenStreetMap) with the stations marked
  *   - button out to the Signalbox live train map
  * Departures come from National Rail (Darwin, via the Rail Data Marketplace) through HOSAC's
  * own Cloudflare worker, which holds the API key.
@@ -17,6 +16,22 @@
   const KEEP_CHOICE_KM = 60;                         // a chosen station is kept while you stay within this
   const ROWS = 12;
 
+  // Some small stations have no platform numbers in the live data (none are set in the timetable).
+  // Where each platform serves one direction, fill in the usual platform from where the train is going.
+  // Lydney: Platform 1 towards Chepstow and Cardiff, Platform 2 towards Gloucester (Transport for Wales).
+  const USUAL_PLATFORMS = {
+    LYD: [
+      { p: "1", to: /cardiff|newport|chepstow|caldicot|severn tunnel|maesteg|bridgend|swansea|ebbw|porthcawl|cwmbran|abergavenny/i },
+      { p: "2", to: /gloucester|cheltenham|birmingham|nottingham|derby|leicester|nuneaton|worcester|stansted|cambridge|peterborough/i }
+    ]
+  };
+  function usualPlatform(crs, s) {
+    const rules = USUAL_PLATFORMS[crs];
+    if (!rules || !s.destination) return null;
+    const hit = rules.find((r) => r.to.test(s.destination));
+    return hit ? hit.p : null;
+  }
+
   const STATIONS = Array.isArray(window.HOSAC_RAIL_STATIONS) ? window.HOSAC_RAIL_STATIONS : []; // [name, lat, lon, crs]
   const byCrs = new Map(STATIONS.map((s) => [s[3], s]));
 
@@ -24,7 +39,7 @@
   const BTN = "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;white-space:nowrap;";
   const BTN_ON = "background:#7c2d12;border-color:#fb923c;color:#fff7ed;";
 
-  let root = null, map = null, markers = null, timer = null, lastBoard = null, lastError = null, loading = false, expanded = null;
+  let root = null, timer = null, lastBoard = null, lastError = null, loading = false, expanded = null;
 
   function here() {
     const loc = window.currentLocation || {};
@@ -117,7 +132,10 @@
     if (!b.services || !b.services.length) {
       return `${msgs}<div style="padding:12px;color:#94a3b8;font-size:12px;">No departures from ${esc(b.station)} in the next couple of hours.</div>`;
     }
+    let anyUsual = false;
     const rows = b.services.map((s, i) => {
+      const usual = s.platform ? null : usualPlatform(b.crs, s);
+      if (usual) anyUsual = true;
       const st = statusOf(s);
       const busy = busyText(s.loading);
       const open = expanded === i;
@@ -130,7 +148,7 @@
             <div style="font-weight:700;color:#f8fafc;">${s.bus ? "🚌 " : ""}${esc(s.destination || "—")}${s.via ? ` <span style="font-weight:500;color:#94a3b8;">${esc(s.via)}</span>` : ""}</div>
             <div style="font-size:10px;color:#64748b;">${esc(s.operator || "")}</div>
           </td>
-          <td style="padding:6px 6px;text-align:center;font-weight:700;color:#e2e8f0;">${esc(s.platform || "–")}</td>
+          <td style="padding:6px 6px;text-align:center;font-weight:700;color:#e2e8f0;">${s.platform ? esc(s.platform) : usual ? `<span style="color:#94a3b8;font-weight:600;" title="Usual platform for trains this way; the live data has no platform for this station">${esc(usual)}*</span>` : "–"}</td>
           <td style="padding:6px 6px;font-weight:700;color:${st.color};white-space:nowrap;">${esc(st.text)}${s.liveStatus && !s.cancelled ? `<div style="font-size:10px;font-weight:600;color:#7dd3fc;">${esc(s.liveStatus)}</div>` : ""}</td>
           <td style="padding:6px 6px;white-space:nowrap;color:#cbd5e1;" title="${s.coaches ? `${s.coaches} coaches` : "Coach count not reported"}">${s.coaches ? `${s.coaches} 🚃` : "–"}${busy ? `<div style="font-size:10px;color:${busy.c};">${busy.t}</div>` : ""}</td>
         </tr>
@@ -152,7 +170,7 @@
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
-      <div style="font-size:10px;color:#64748b;margin-top:4px;">Tap a train for calling points and reasons for delays. Data: ${b.source === "rtt" ? "Realtime Trains" : "National Rail Enquiries"}.${updated && !isNaN(updated) ? ` Updated ${updated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : ""}</div>`;
+      <div style="font-size:10px;color:#64748b;margin-top:4px;">${anyUsual ? "* Usual platform for that direction, not confirmed live. " : ""}Tap a train for calling points and reasons for delays. Data: ${b.source === "rtt" ? "Realtime Trains" : "National Rail Enquiries"}.${updated && !isNaN(updated) ? ` Updated ${updated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : ""}</div>`;
   }
 
   function paintBoard() {
@@ -226,44 +244,6 @@
     paintBoard();
   }
 
-  // ---------- map ----------
-  function buildMap() {
-    const el = root && root.querySelector("#v2-rail-map");
-    if (!el || typeof L === "undefined") return;
-    if (map) { try { map.remove(); } catch (_) {} map = null; }
-    const crs = chosenCrs();
-    const st = byCrs.get(crs);
-    const { lat, lon } = here();
-    map = L.map(el, { zoomControl: true, attributionControl: true }).setView(st ? [st[1], st[2]] : [lat, lon], 11);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 18, className: "v2-rail-base",
-      attribution: "© OpenStreetMap contributors"
-    }).addTo(map);
-    L.tileLayer("https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png", {
-      maxZoom: 18, subdomains: "abc", opacity: 0.9,
-      attribution: 'Rail map: <a href="https://www.openrailwaymap.org/" target="_blank" rel="noopener">OpenRailwayMap</a> (CC-BY-SA)'
-    }).addTo(map);
-    L.circleMarker([lat, lon], { radius: 5, color: "#0f172a", weight: 2, fillColor: "#38bdf8", fillOpacity: 1, interactive: false }).addTo(map);
-    markers = L.layerGroup().addTo(map);
-    const drawStations = () => {
-      markers.clearLayers();
-      const b = map.getBounds().pad(0.2);
-      for (const s of STATIONS) {
-        if (!b.contains([s[1], s[2]])) continue;
-        const isSel = s[3] === chosenCrs();
-        L.circleMarker([s[1], s[2]], {
-          radius: isSel ? 8 : 5, color: isSel ? "#fb923c" : "#e2e8f0", weight: 2,
-          fillColor: isSel ? "#f97316" : "#334155", fillOpacity: 1
-        }).bindTooltip(`${s[0]} (${s[3]})`, { direction: "top" })
-          .on("click", () => choose(s[3]))
-          .addTo(markers);
-      }
-    };
-    map.on("moveend", drawStations);
-    drawStations();
-    setTimeout(() => { try { map.invalidateSize(); } catch (_) {} }, 150);
-  }
-
   // ---------- panel ----------
   function render(container) {
     if (!container) return;
@@ -294,9 +274,8 @@
             style="width:150px;padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12px;">
           <datalist id="v2-rail-stations"></datalist>
         </div>
-        <div id="v2-rail-board" style="flex:1 1 55%;min-height:180px;overflow-y:auto;border:1px solid #334155;border-radius:8px;padding:6px;background:#020617;">${boardHtml()}</div>
-        <div id="v2-rail-map" style="flex:1 1 45%;min-height:180px;border:1px solid #334155;border-radius:8px;overflow:hidden;background:#020617;"></div>
-        <p style="margin:0;font-size:10px;color:#64748b;">Departures: Realtime Trains or National Rail Enquiries. Stations: uk-railway-stations (ODbL) by David Wheatley &amp; Trainline EU. Track map: OpenRailwayMap.</p>
+        <div id="v2-rail-board" style="flex:1 1 auto;min-height:180px;overflow-y:auto;border:1px solid #334155;border-radius:8px;padding:6px;background:#020617;">${boardHtml()}</div>
+        <p style="margin:0;font-size:10px;color:#64748b;">Departures: Realtime Trains or National Rail Enquiries. Stations: uk-railway-stations (ODbL) by David Wheatley &amp; Trainline EU.</p>
       </div>`;
 
     container.querySelectorAll("[data-rail-crs]").forEach((b) => b.addEventListener("click", () => choose(b.getAttribute("data-rail-crs"))));
@@ -325,7 +304,6 @@
     search.addEventListener("change", pickFromSearch);
     search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pickFromSearch(); } });
 
-    buildMap();
     paintBoard();
     if (!lastBoard || lastBoard.crs !== crs) loadBoard();
     clearInterval(timer);
@@ -335,7 +313,6 @@
   function stop() {
     clearInterval(timer);
     timer = null;
-    if (map) { try { map.remove(); } catch (_) {} map = null; }
     root = null;
   }
 

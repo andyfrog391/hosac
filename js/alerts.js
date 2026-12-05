@@ -262,19 +262,25 @@
     return merged;
   }
 
+  // History entries for alerts that are still live are kept out after a clear, until they end;
+  // otherwise they'd be re-added on the next update and the clear would seem not to work.
+  const historySuppressed = new Set();
+  function historyCatMatches(cat, hCatRaw) {
+    const hCat = String(hCatRaw || "").toLowerCase();
+    if (cat === "all") return true;
+    if (cat === "flood") return hCat.includes("flood");
+    if (cat === "weather") return hCat.includes("met") || hCat.includes("weather");
+    if (cat === "aircraft") return hCat.includes("aircraft");
+    if (cat === "uav") return hCat.includes("uav");
+    return false;
+  }
+
   function clearAlertHistory(category) {
     const cat = String(category || "all").toLowerCase();
     const current = loadAlertHistoryRaw();
 
-    const remaining = current.filter((h) => {
-      const hCat = String(h.category || "").toLowerCase();
-      if (cat === "all") return false;
-      if (cat === "flood") return !hCat.includes("flood");
-      if (cat === "weather") return !hCat.includes("met") && !hCat.includes("weather");
-      if (cat === "aircraft") return !hCat.includes("aircraft") && !hCat.includes("ac");
-      if (cat === "uav") return !hCat.includes("uav");
-      return true;
-    });
+    buildHistoryCandidates().forEach((c) => { if (historyCatMatches(cat, c.category)) historySuppressed.add(c.id); });
+    const remaining = current.filter((h) => !historyCatMatches(cat, h.category));
 
     saveAlertHistoryRaw(remaining);
     window.alertHistory = remaining;
@@ -400,36 +406,76 @@
     }
   }
 
+  // UAV log: one record per UAV with when it was seen, how close and how high it came, and its
+  // track (sampled every 15 s or 50 m) so it can be replayed on a map.
+  const UAV_NEW_VISIT_MS = 10 * 60 * 1000;   // away longer than this = a new visit
+  const UAV_MAX_POINTS = 400;
+  const UAV_MAX_RECORDS = 30;
+  const uavLogSuppressed = new Set();        // cleared while still in range: don't re-log until it goes
+  const uavIdOf = (u) => String(u.hex || u.callsign || "UAV").trim().toUpperCase();
+
   function recordUavSightings(entries) {
     if (!Array.isArray(entries) || !entries.length) return loadUavLog();
     const current = loadUavLog();
-    const nowIso = new Date().toISOString();
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const home = getActiveCoords();
 
     for (const u of entries) {
-      const id = String(u.hex || u.callsign || "UAV").trim();
-      const existingIdx = current.findIndex((item) => item.id === id);
+      const id = uavIdOf(u);
+      if (uavLogSuppressed.has(id)) continue;
+      const idx = current.findIndex((item) => String(item.id).toUpperCase() === id);
+      const prev = idx >= 0 ? current[idx] : null;
+      const legacy = prev && !prev.firstSeen; // older records counted every update as a "sighting"
+      const prevLast = prev ? new Date(prev.lastSeen).getTime() : 0;
+      const newVisit = !prev || !Number.isFinite(prevLast) || now - prevLast > UAV_NEW_VISIT_MS;
+      const points = prev && Array.isArray(prev.points) ? prev.points.slice() : [];
+      const lat = Number(u.lat), lon = Number(u.lon);
+      const altFt = Number.isFinite(Number(u.alt)) ? Math.round(Number(u.alt)) : null;
+      let km = null;
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const last = points[points.length - 1];
+        if (!last || now - last[0] > 15000 || haversineKm(last[1], last[2], lat, lon) > 0.05) {
+          points.push([now, Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5, altFt,
+            Number.isFinite(Number(u.gs)) ? Math.round(Number(u.gs)) : null,
+            Number.isFinite(Number(u.track)) ? Math.round(Number(u.track)) : null]);
+        }
+        if (Number.isFinite(home.lat) && Number.isFinite(home.lon)) km = haversineKm(home.lat, home.lon, lat, lon);
+      }
       const record = {
         id,
         callsign: u.callsign || id,
         hex: u.hex || "",
+        type: u.desc || (prev && prev.type) || "",
         range: u.range || "Range N/A",
-        alt: u.alt != null ? `${u.alt} ft` : "Alt N/A",
+        alt: altFt != null ? `${altFt} ft` : "Alt N/A",
+        firstSeen: (prev && !legacy && prev.firstSeen) || (prev && prev.lastSeen) || nowIso,
         lastSeen: nowIso,
-        sightings: existingIdx >= 0 ? (current[existingIdx].sightings || 1) + 1 : 1
+        sightings: legacy ? 1 : newVisit ? ((prev && prev.sightings) || 0) + 1 : prev.sightings || 1,
+        closestKm: km == null ? (prev && !legacy ? prev.closestKm : null) : Math.min(km, prev && prev.closestKm != null ? prev.closestKm : Infinity),
+        maxAltFt: altFt == null ? (prev && !legacy ? prev.maxAltFt : null) : Math.max(altFt, prev && prev.maxAltFt != null ? prev.maxAltFt : -Infinity),
+        home: (prev && prev.home) || (Number.isFinite(home.lat) ? { lat: home.lat, lon: home.lon } : null),
+        points: points.slice(-UAV_MAX_POINTS)
       };
-      if (existingIdx >= 0) {
-        current[existingIdx] = record;
-      } else {
-        current.unshift(record);
-      }
+      if (idx >= 0) current.splice(idx, 1);
+      current.unshift(record);
     }
 
-    const trimmed = current.slice(0, 75);
+    const trimmed = current.slice(0, UAV_MAX_RECORDS);
     try {
       localStorage.setItem(UAV_LOG_KEY, JSON.stringify(trimmed));
     } catch (_) {}
     window.uavSightingsLog = trimmed;
     return trimmed;
+  }
+
+  // Clear the UAV log (and its 24-hour history). A UAV still in range stays out of the log until
+  // it has gone, otherwise it would reappear the moment the log was cleared.
+  function clearUavLog() {
+    uavAlerts.forEach((u) => uavLogSuppressed.add(uavIdOf(u)));
+    try { localStorage.removeItem(UAV_LOG_KEY); } catch (_) {}
+    window.uavSightingsLog = [];
+    clearAlertHistory("uav");
   }
 
   function pointInRing(lon, lat, ring) {
@@ -812,12 +858,14 @@
   function currentAlertEvents() {
     return [
       ...aircraftAlerts.map((a) => ({
-        key: `ac:${a.id}`, kind: "ac", category: "aircraft", urgent: true,
+        key: `ac:${a.id}`, kind: "ac", category: "aircraft", urgent: true, alarm: true,
+        speech: `Aircraft emergency. ${a.callsign || "Unknown aircraft"}, squawk ${a.squawk}`,
         title: `✈ Aircraft emergency — ${a.squawk}`,
         body: [a.callsign || a.hex || "Aircraft", a.squawkLabel, a.range, a.alt != null ? `${a.alt} ft` : ""].filter(Boolean).join(" · ")
       })),
       ...uavAlerts.map((u) => ({
-        key: `uav:${(u.hex || u.callsign || "").toUpperCase()}`, kind: "uav", category: "uav", urgent: false,
+        key: `uav:${(u.hex || u.callsign || "").toUpperCase()}`, kind: "uav", category: "uav", urgent: false, alarm: true,
+        speech: (() => { const m = /\(([\d.]+) mi\)/.exec(String(u.range || "")); return `Drone detected${m ? `, ${m[1]} miles away` : ""}.`; })(),
         title: "🛸 UAV detected",
         body: [u.callsign || u.hex || "UAV", u.range, u.alt != null ? `${u.alt} ft` : ""].filter(Boolean).join(" · ")
       })),
@@ -855,8 +903,11 @@
 
     if (!fresh.length) return;
     const prefs = getAlertPrefs();
-    const urgent = fresh.some((ev) => ev.urgent);
-    if (prefs.sound) playTone(urgent);
+    // Aircraft emergencies and UAVs sound the full alarm; floods and weather the soft chime.
+    const alarm = fresh.some((ev) => ev.urgent || ev.alarm);
+    if (prefs.sound) playTone(alarm);
+    wakeAndSpeak(fresh, prefs);
+    showAlertBanner(fresh);
     if (prefs.notify) {
       // One notification per new alert, capped so a burst of flood areas doesn't flood the desktop.
       fresh.slice(0, 3).forEach((ev) => showNotification(ev.title, ev.body, ev.key, ev.category, ev.urgent));
@@ -866,11 +917,92 @@
     }
   }
 
+  // Fully Kiosk (tablet): wake the screen and read alarms aloud. Needs "Enable JavaScript Interface"
+  // in Fully's settings (Advanced Web Settings); does nothing in an ordinary browser.
+  function wakeAndSpeak(fresh, prefs) {
+    const f = window.fully;
+    if (!f) return;
+    try { if (typeof f.turnScreenOn === "function") f.turnScreenOn(); } catch (_) {}
+    if (!prefs.sound) return;
+    const say = fresh.filter((ev) => ev.alarm && ev.speech).slice(0, 2).map((ev) => ev.speech).join(" ");
+    if (say) { try { if (typeof f.textToSpeech === "function") f.textToSpeech(say); } catch (_) {} }
+  }
+
+  /* On-screen alert banner: stays until dismissed, so an alert isn't missed when nobody was
+     looking or the sound was blocked. Alarms (aircraft emergency, UAV) repeat their tone every
+     minute while still active and not dismissed, up to 5 times. */
+  const BANNER_REPEAT_MS = 60 * 1000;
+  const BANNER_MAX_REPEATS = 5;
+  const BANNER_COLOURS = {
+    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"]
+  };
+  const escHtml = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let bannerEl = null, bannerItems = [], bannerTimer = null, bannerRepeats = 0;
+
+  function dismissAlertBanner() {
+    clearInterval(bannerTimer);
+    bannerTimer = null;
+    if (bannerEl) bannerEl.remove();
+    bannerEl = null;
+    bannerItems = [];
+  }
+
+  function showAlertBanner(fresh) {
+    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    fresh.forEach((ev) => {
+      bannerItems = bannerItems.filter((b) => b.key !== ev.key);
+      bannerItems.unshift(Object.assign({ at }, ev));
+    });
+    bannerItems = bannerItems.slice(0, 4);
+    const top = bannerItems[0];
+    const [bg, edge] = BANNER_COLOURS[top.kind] || BANNER_COLOURS.wx;
+    if (!bannerEl) {
+      bannerEl = document.createElement("div");
+      bannerEl.id = "hosac-alert-banner";
+      bannerEl.setAttribute("role", "alert");
+      document.body.appendChild(bannerEl);
+    }
+    bannerEl.style.cssText = `position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2900;width:min(560px, calc(100% - 20px));padding:10px 12px;border-radius:10px;background:${bg};border:2px solid ${edge};box-shadow:0 8px 30px rgba(0,0,0,0.6);color:#f8fafc;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;`;
+    bannerEl.innerHTML = `
+      ${bannerItems.map((b, i) => `
+        <div style="display:flex;gap:8px;align-items:baseline;${i ? "margin-top:4px;opacity:0.8;font-size:12px;" : "font-size:14px;"}">
+          <strong style="white-space:nowrap;">${escHtml(b.title)}</strong>
+          <span style="flex:1 1 auto;min-width:0;color:#e2e8f0;">${escHtml(b.body)}</span>
+          <small style="color:#cbd5e1;">${escHtml(b.at)}</small>
+        </div>`).join("")}
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
+        <button type="button" data-banner="view" style="background:${edge};color:#fff;border:0;border-radius:6px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer;">View</button>
+        <button type="button" data-banner="dismiss" style="background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:6px;padding:6px 14px;font-size:13px;font-weight:700;cursor:pointer;">Dismiss</button>
+      </div>`;
+    bannerEl.querySelector('[data-banner="view"]').addEventListener("click", () => {
+      const cat = top.category;
+      dismissAlertBanner();
+      if (window.HOSAC_V2 && typeof window.HOSAC_V2.openOverlay === "function") window.HOSAC_V2.openOverlay("alerts", cat);
+    });
+    bannerEl.querySelector('[data-banner="dismiss"]').addEventListener("click", dismissAlertBanner);
+
+    clearInterval(bannerTimer);
+    bannerTimer = null;
+    bannerRepeats = 0;
+    if (bannerItems.some((b) => b.alarm)) {
+      bannerTimer = setInterval(() => {
+        const live = new Set(currentAlertEvents().map((e) => e.key));
+        const stillOn = bannerItems.some((b) => b.alarm && live.has(b.key));
+        if (!stillOn || ++bannerRepeats > BANNER_MAX_REPEATS) { clearInterval(bannerTimer); bannerTimer = null; return; }
+        if (getAlertPrefs().sound) playTone(true);
+      }, BANNER_REPEAT_MS);
+    }
+  }
+  window.dismissAlertBanner = dismissAlertBanner;
+
   // Settings → "Test Alert": plays the urgent tone and shows a sample notification.
   function testAlertSignal() {
     const prefs = getAlertPrefs();
     // The Test button click itself unlocks audio; playTone queues the tone until the resume completes.
     playTone(true);
+    const test = { key: "test", kind: "uav", category: "uav", alarm: false, title: "🛸 Test alert", body: "This is how a UAV or aircraft emergency will appear", speech: "HOSAC test alert." };
+    showAlertBanner([test]);
+    wakeAndSpeak([Object.assign({}, test, { alarm: true })], prefs);
     if (prefs.notify) {
       showNotification("✈ Test alert — HOSAC", "This is how a new aircraft emergency will be announced.", "hosac-test", "all", false);
     }
@@ -938,7 +1070,17 @@
       }
     }
 
-    const historyCandidates = [
+    const allCandidates = buildHistoryCandidates();
+    const liveIds = new Set(allCandidates.map((c) => c.id));
+    historySuppressed.forEach((id) => { if (!liveIds.has(id)) historySuppressed.delete(id); });
+    const historyCandidates = allCandidates.filter((c) => !historySuppressed.has(c.id));
+    if (historyCandidates.length) {
+      syncAlertHistory(historyCandidates);
+    }
+  }
+
+  function buildHistoryCandidates() {
+    return [
       ...floodAlerts.map((f) => ({
         id: `flood-${f.id || f.eaAreaName || f.description || ""}`,
         category: "Flood",
@@ -964,10 +1106,6 @@
         summary: u.alt != null ? `Alt ${u.alt} ft` : "UAV Detected"
       }))
     ];
-
-    if (historyCandidates.length) {
-      syncAlertHistory(historyCandidates);
-    }
   }
 
   async function fetchFloodAlerts(lat, lon) {
@@ -1193,6 +1331,7 @@
             hex: ac.hex || "",
             type: "UAV Detected",
             alt: ac.alt_baro ?? ac.alt_geom ?? ac.altitude ?? null,
+            lat: ac.lat, lon: ac.lon, gs: ac.gs, track: ac.track, desc: ac.desc || ac.t || "",
             range: rangeInfo.text
           });
         }
@@ -1211,6 +1350,7 @@
             hex: i.hex || "",
             type: i.type || "UAV Detected",
             alt: i.alt ?? null,
+            lat: i.lat, lon: i.lon, gs: i.gs, track: i.track,
             range: rangeInfo.text
           });
         }
@@ -1218,6 +1358,8 @@
     }
 
     uavAlerts = foundUavs;
+    const uavIdsNow = new Set(uavAlerts.map(uavIdOf));
+    uavLogSuppressed.forEach((id) => { if (!uavIdsNow.has(id)) uavLogSuppressed.delete(id); });
     if (uavAlerts.length) {
       recordUavSightings(uavAlerts);
     }
@@ -1238,6 +1380,7 @@
   window.markEmergencyIncidentReviewed = markEmergencyIncidentReviewed;
   window.clearEmergencyIncidentLog = clearEmergencyIncidentLog;
   window.getUavSightingsLog = loadUavLog;
+  window.clearUavLog = clearUavLog;
   window.renderAllAlerts = renderAllAlerts;
   window.fetchFloodAlerts = fetchFloodAlerts;
   window.fetchMetOfficeAlerts = fetchMetOfficeAlerts;

@@ -583,10 +583,34 @@
         }).join("")
       : `<p>No UAVs currently in range.</p>`;
 
+    const when = (iso) => {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (isNaN(d)) return "—";
+      const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${t}`;
+    };
     const logHtml = logList.length
-      ? logList.slice(0, 20).map((item) => {
-          const seenTime = item.lastSeen ? new Date(item.lastSeen).toLocaleTimeString() : "";
-          return `<div class="v2-list-card"><strong>${escapeHtml(item.callsign)}</strong> · ${escapeHtml(item.range)} · ${escapeHtml(item.alt)} <small>(Seen ${escapeHtml(String(item.sightings || 1))}× · Last ${escapeHtml(seenTime)})</small></div>`;
+      ? logList.slice(0, 30).map((item) => {
+          const pts = Array.isArray(item.points) ? item.points.length : 0;
+          const visits = item.firstSeen ? Number(item.sightings) || 1 : 1;
+          const facts = [
+            item.firstSeen ? `First seen ${when(item.firstSeen)}` : null,
+            `Last seen ${when(item.lastSeen)}`,
+            visits > 1 ? `${visits} visits` : null,
+            Number.isFinite(item.closestKm) ? `closest ${(item.closestKm * 0.621371).toFixed(1)} mi` : (item.range ? `range ${item.range}` : null),
+            Number.isFinite(item.maxAltFt) ? `highest ${Math.round(item.maxAltFt).toLocaleString()} ft` : (item.alt && item.alt !== "Alt N/A" ? item.alt : null)
+          ].filter(Boolean).join(" · ");
+          return `
+            <div class="v2-list-card v2-uav-log-card" data-uav-id="${escapeHtml(item.id)}" style="cursor:pointer;margin-bottom:8px;padding:8px 10px;border:1px solid rgba(168, 85, 247, 0.35);border-radius:8px;background:rgba(168, 85, 247, 0.06);" title="Tap to replay its track">
+              <div><strong>🛸 ${escapeHtml(item.callsign || item.id)}</strong>${item.type ? ` <small>${escapeHtml(item.type)}</small>` : ""}${item.hex && item.hex.toUpperCase() !== String(item.callsign || "").toUpperCase() ? ` <small style="opacity:0.7;">${escapeHtml(item.hex.toUpperCase())}</small>` : ""}</div>
+              <div><small>${escapeHtml(facts)}</small></div>
+              <div style="margin-top:6px;">
+                ${pts > 0
+                  ? `<button type="button" class="v2-uav-replay-btn" style="${ACTION_BTN_STYLE}" data-uav-id="${escapeHtml(item.id)}">▶ Replay track</button> <small style="opacity:0.7;">${pts} position${pts === 1 ? "" : "s"}</small>`
+                  : `<small style="opacity:0.7;">No track saved (logged before HOSAC recorded tracks)</small>`}
+              </div>
+            </div>`;
         }).join("")
       : `<p>No logged UAV sightings yet.</p>`;
 
@@ -596,9 +620,64 @@
         ${activeHtml}
       </div>
       <div class="v2-overlay-section">
-        <h3>UAV Sighting Log (For Review &amp; Interest)</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;">UAV Sighting Log (${logList.length})</h3>
+          ${logList.length ? `<button type="button" id="v2-clear-uav-log-btn" style="${DANGER_BTN_STYLE}">Clear UAV Log</button>` : ""}
+        </div>
+        <p><small>Every UAV seen inside your tracking circle, with its track. Tap one to replay where it went.</small></p>
         ${logHtml}
       </div>`;
+  }
+
+  function openUavReplay(id) {
+    const list = typeof window.getUavSightingsLog === "function" ? window.getUavSightingsLog() : [];
+    const item = list.find((x) => String(x.id) === String(id));
+    if (!item || !window.HOSACReplay) return;
+    const loc = window.currentLocation || {};
+    window.HOSACReplay.open({
+      title: `🛸 ${item.callsign || item.id}${item.type ? ` · ${item.type}` : ""}`,
+      subtitle: [item.hex ? `Hex ${String(item.hex).toUpperCase()}` : null,
+        item.firstSeen ? `first seen ${new Date(item.firstSeen).toLocaleString()}` : null,
+        item.lastSeen ? `last seen ${new Date(item.lastSeen).toLocaleString()}` : null].filter(Boolean).join(" · "),
+      colour: "#a855f7",
+      points: (item.points || []).map((p) => ({ t: p[0], lat: p[1], lon: p[2], alt: p[3], gs: p[4], track: p[5] })),
+      home: item.home || (Number.isFinite(Number(loc.lat)) ? { lat: Number(loc.lat), lon: Number(loc.lon) } : null),
+      radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null
+    });
+  }
+
+  function openIncidentReplay(id) {
+    const list = typeof window.getEmergencyIncidentsLog === "function" ? window.getEmergencyIncidentsLog() : [];
+    const inc = list.find((x) => x.id === id);
+    if (!inc || !window.HOSACReplay) return;
+    const loc = window.currentLocation || {};
+    window.HOSACReplay.open({
+      title: `✈ ${inc.callsign || inc.hex || "Aircraft"} · ${inc.squawkLabel || inc.squawk || "Emergency"}`,
+      subtitle: [inc.firstSeen ? `first seen ${new Date(inc.firstSeen).toLocaleString()}` : null,
+        inc.lastSeen ? `last seen ${new Date(inc.lastSeen).toLocaleString()}` : null].filter(Boolean).join(" · "),
+      colour: "#ef4444",
+      points: (inc.points || []).map((p) => ({ t: Date.parse(p.timestamp), lat: p.lat, lon: p.lon, alt: p.alt, gs: p.speed, track: p.heading })),
+      home: Number.isFinite(Number(loc.lat)) ? { lat: Number(loc.lat), lon: Number(loc.lon) } : null,
+      radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null
+    });
+  }
+
+  // 24-hour history entry → the matching log record, if it has one to replay.
+  function historyReplayTarget(h) {
+    const id = String(h.id || "");
+    if (id.startsWith("uav-")) {
+      const key = id.slice(4).toUpperCase();
+      const list = typeof window.getUavSightingsLog === "function" ? window.getUavSightingsLog() : [];
+      const item = list.find((x) => String(x.id).toUpperCase() === key || String(x.hex || "").toUpperCase() === key || String(x.callsign || "").toUpperCase() === key);
+      return item && Array.isArray(item.points) && item.points.length ? { kind: "uav", id: item.id } : null;
+    }
+    if (id.startsWith("ac-")) {
+      const key = id.slice(3).trim().toUpperCase();
+      const list = typeof window.getEmergencyIncidentsLog === "function" ? window.getEmergencyIncidentsLog() : [];
+      const inc = list.find((x) => String(x.callsign || "").trim().toUpperCase() === key || String(x.hex || "").toUpperCase() === key);
+      return inc && Array.isArray(inc.points) && inc.points.some((p) => p.lat != null) ? { kind: "incident", id: inc.id } : null;
+    }
+    return null;
   }
 
   function renderHistorySectionHtml(filterCategory) {
@@ -620,9 +699,10 @@
       ? filtered.slice(0, 25).map((h) => {
           const timeStr = h.timestamp ? new Date(h.timestamp).toLocaleString() : "";
           const showSummary = h.summary && h.summary !== h.title;
+          const target = historyReplayTarget(h);
           return `
-            <div class="v2-list-card">
-              <div><strong>${escapeHtml(h.category || "Alert")}</strong>: ${escapeHtml(h.title || h.summary || "")} ${timeStr ? `<small>(${escapeHtml(timeStr)})</small>` : ""}</div>
+            <div class="v2-list-card"${target ? ` data-replay-kind="${escapeHtml(target.kind)}" data-replay-id="${escapeHtml(target.id)}" style="cursor:pointer;" title="Tap to replay its track"` : ""}>
+              <div><strong>${escapeHtml(h.category || "Alert")}</strong>: ${escapeHtml(h.title || h.summary || "")} ${timeStr ? `<small>(${escapeHtml(timeStr)})</small>` : ""}${target ? ` <small style="color:#c4b5fd;">▶ Replay</small>` : ""}</div>
               ${showSummary ? `<div><small>${escapeHtml(h.summary)}</small></div>` : ""}
             </div>`;
         }).join("")
@@ -655,13 +735,37 @@
         e.preventDefault();
         e.stopPropagation();
         const incId = btn.getAttribute("data-incident-id");
-        state.replayIncidentId = state.replayIncidentId === incId ? null : incId;
+        openIncidentReplay(incId);
         if (incId && typeof window.markEmergencyIncidentReviewed === "function") {
           window.markEmergencyIncidentReviewed(incId);
-        } else {
-          renderOverlay(state.activeOverlay || "alerts", state.activeAlertCategory);
         }
       });
+    });
+
+    // UAV log: the replay button or anywhere on the card opens the track replay.
+    container.querySelectorAll(".v2-uav-log-card, .v2-uav-replay-btn").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openUavReplay(el.getAttribute("data-uav-id"));
+      });
+    });
+
+    // 24-hour history rows that have a recorded track.
+    container.querySelectorAll("[data-replay-kind]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        const id = el.getAttribute("data-replay-id");
+        if (el.getAttribute("data-replay-kind") === "uav") openUavReplay(id);
+        else openIncidentReplay(id);
+      });
+    });
+
+    container.querySelector("#v2-clear-uav-log-btn")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!window.confirm("Clear the UAV sighting log and its tracks?")) return;
+      if (typeof window.clearUavLog === "function") window.clearUavLog();
     });
 
     container.querySelectorAll(".v2-review-incident-btn").forEach((btn) => {
@@ -712,7 +816,7 @@
     }
 
     if (cat === "uav") {
-      container.innerHTML = renderUavSectionHtml() + renderHistorySectionHtml("uav");
+      container.innerHTML = renderUavSectionHtml(); // the sighting log is the UAV history (with tracks)
       bindOverlayDynamicActions(container);
       return;
     }
@@ -1345,8 +1449,7 @@
     document.getElementById("v2-reset-all-history-btn")?.addEventListener("click", () => {
       if (typeof window.clearAlertHistory === "function") window.clearAlertHistory("all");
       if (typeof window.clearEmergencyIncidentLog === "function") window.clearEmergencyIncidentLog();
-      try { localStorage.removeItem("hosac_uav_sightings_v1"); } catch (_) {}
-      window.uavSightingsLog = [];
+      if (typeof window.clearUavLog === "function") window.clearUavLog();
       if (typeof window.renderAllAlerts === "function") window.renderAllAlerts();
     });
   }

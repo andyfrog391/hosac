@@ -1,4 +1,4 @@
-// HOSAC rail departures worker (hosac-rail) v1.1
+// HOSAC rail departures worker (hosac-rail) v1.2
 // Returns a small, tidy JSON departure board for one station: times, delays, platforms,
 // cancellations, number of coaches and calling points. Two possible sources, either or both:
 //   - National Rail live departure boards (Darwin, via the Rail Data Marketplace): preferred
@@ -22,7 +22,7 @@ const DEFAULT_LDB_URL =
 const CACHE_TTL_MS = 30 * 1000; // boards change minute by minute; 30 s is plenty
 const STALE_TTL_MS = 10 * 60 * 1000; // serve an older copy if National Rail blips
 const UPSTREAM_TIMEOUT_MS = 8000;
-const VERSION = "1.1";
+const VERSION = "1.2";
 
 // In-memory cache per station (the Cache API does nothing on *.workers.dev addresses).
 const mem = new Map(); // key -> { body, savedAt }
@@ -176,16 +176,28 @@ async function loadBoard(crs, rows, env) {
 // Used when there's no National Rail key (or National Rail fails). The token is either a long-life
 // access token or a refresh token; a refresh token is swapped for a short-life access token here.
 const RTT_BASE = "https://data.rtt.io";
+const RTT_BOARD_TTL_MS = 2 * 60 * 1000;
+const RTT_SERVICE_TTL_MS = 5 * 60 * 1000;
 let rttAccess = null; // { token, until }
 let rttDirect = false; // the configured token works as an access token itself
 
 const londonTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hour12: false });
+// Realtime Trains sends most times without a zone, meaning UK local time: read those as written
+// (parsing them would treat them as UTC and be an hour out in summer). Zoned times are converted.
+const hasZone = (iso) => /(Z|[+-]\d{2}:?\d{2})$/.test(String(iso));
 const hhmm = (iso) => {
 	if (!iso) return null;
-	const d = new Date(iso);
+	const s = String(iso);
+	if (!hasZone(s)) {
+		const m = /T(\d{2}):(\d{2})/.exec(s);
+		return m ? `${m[1]}:${m[2]}` : null;
+	}
+	const d = new Date(s);
 	return isNaN(d) ? null : londonTime.format(d);
 };
-const minutesBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 60000);
+// Both times come in the same form, so treating both as UTC gives the right difference.
+const asUtc = (iso) => new Date(hasZone(iso) ? iso : `${iso}Z`);
+const minutesBetween = (a, b) => Math.round((asUtc(b) - asUtc(a)) / 60000);
 
 async function rttToken(env, force) {
 	if (rttDirect && !force) return env.RTT_TOKEN;
@@ -401,13 +413,14 @@ export default {
 				if (!env.RTT_TOKEN || !/^[A-Za-z0-9]+:\d{4}-\d{2}-\d{2}$/.test(serviceId)) {
 					return json({ ok: false, error: "bad-service" }, 400, cors());
 				}
-				const r = await cachedJson(`svc:${serviceId}:${crs}`, 60000, () => loadRttCalling(serviceId, crs, env));
+				const r = await cachedJson(`svc:${serviceId}:${crs}`, RTT_SERVICE_TTL_MS, () => loadRttCalling(serviceId, crs, env));
 				return json(r.body, 200, cors({ "X-HOSAC-Cache": r.cache }));
 			}
 
 			const rows = Math.max(1, Math.min(20, Number(url.searchParams.get("rows")) || 10));
-			// Realtime Trains has hourly limits on free tokens, so its boards are kept a little longer.
-			const ttl = env.RDM_LDB_KEY ? CACHE_TTL_MS : 60000;
+			// Realtime Trains free tokens allow 10 requests a minute, 100 an hour and 1,000 a day, so its
+			// boards are reused for 2 minutes (at most ~720 a day even if HOSAC sits on the screen all day).
+			const ttl = env.RDM_LDB_KEY ? CACHE_TTL_MS : RTT_BOARD_TTL_MS;
 			const r = await cachedJson(`board:${crs}:${rows}`, ttl, () => loadAnyBoard(crs, rows, env));
 			return json(r.body, 200, cors({ "X-HOSAC-Cache": r.cache }));
 		} catch (err) {

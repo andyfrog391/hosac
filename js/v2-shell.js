@@ -507,9 +507,21 @@
     const cards = incidents.map((inc) => {
       const pts = Array.isArray(inc.points) ? inc.points : [];
       const isReplaying = state.replayIncidentId === inc.id;
-      const statusBadge = inc.status === "active"
-        ? "ACTIVE IN CIRCLE"
-        : (inc.status === "left-circle" ? "OUTSIDE CIRCLE" : "CLEARED / LEFT CIRCLE");
+      const hm = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+      let statusBadge;
+      if (inc.trackState === "tracking") {
+        statusBadge = `🔴 TRACKING LIVE${inc.status === "active" ? " · IN YOUR CIRCLE" : ""}${inc.squawkEndedAt ? ` · squawk normal since ${hm(inc.squawkEndedAt)}` : ""}`;
+      } else if (inc.trackState === "landed") {
+        statusBadge = `LANDED ${hm(inc.endedAt)}`;
+      } else if (inc.trackState === "lost") {
+        statusBadge = `TRACK ENDED ${hm(inc.endedAt)} · ${inc.endReason || "lost from coverage"}`;
+      } else if (inc.trackState === "ended") {
+        statusBadge = `FINISHED ${hm(inc.endedAt)}${inc.endReason ? ` · ${inc.endReason}` : ""}`;
+      } else {
+        statusBadge = inc.status === "active"
+          ? "ACTIVE IN CIRCLE"
+          : (inc.status === "left-circle" ? "OUTSIDE CIRCLE" : "CLEARED / LEFT CIRCLE");
+      }
       const reviewLabel = inc.reviewed ? "Reviewed" : "Unreviewed";
 
       const replayPointsHtml = isReplaying
@@ -530,11 +542,11 @@
         : "";
 
       return `
-        <div class="v2-list-card">
+        <div class="v2-list-card" style="margin-bottom:8px;padding:8px 10px;border:1px solid ${inc.trackState === "tracking" ? "rgba(239, 68, 68, 0.7)" : "rgba(239, 68, 68, 0.3)"};border-radius:8px;background:rgba(239, 68, 68, 0.06);">
           <div><strong>${escapeHtml(inc.callsign)}</strong> — ${escapeHtml(inc.squawkLabel || inc.squawk)} <small>[${escapeHtml(statusBadge)} · ${escapeHtml(reviewLabel)}]</small></div>
           <div><small>First seen: ${escapeHtml(inc.firstSeen ? new Date(inc.firstSeen).toLocaleString() : "—")} · Last seen: ${escapeHtml(inc.lastSeen ? new Date(inc.lastSeen).toLocaleString() : "—")} · Last range: ${escapeHtml(inc.lastRange || "Range N/A")}</small></div>
           <div class="v2-overlay-actions" style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="v2-replay-incident-btn" style="${ACTION_BTN_STYLE}" data-incident-id="${escapeHtml(inc.id)}">${isReplaying ? "Hide Replay" : "Replay Track"}</button>
+            <button type="button" class="v2-replay-incident-btn" style="${ACTION_BTN_STYLE}" data-incident-id="${escapeHtml(inc.id)}">${inc.trackState === "tracking" ? "▶ Replay track so far" : "▶ Replay track"} (${pts.filter((p) => p.lat != null).length} positions)</button>
             ${!inc.reviewed ? `<button type="button" class="v2-review-incident-btn" style="${ACTION_BTN_STYLE}" data-incident-id="${escapeHtml(inc.id)}">Mark Watched / Reset Button</button>` : ""}
           </div>
           ${replayPointsHtml}
@@ -654,9 +666,10 @@
     window.HOSACReplay.open({
       title: `✈ ${inc.callsign || inc.hex || "Aircraft"} · ${inc.squawkLabel || inc.squawk || "Emergency"}`,
       subtitle: [inc.firstSeen ? `first seen ${new Date(inc.firstSeen).toLocaleString()}` : null,
-        inc.lastSeen ? `last seen ${new Date(inc.lastSeen).toLocaleString()}` : null].filter(Boolean).join(" · "),
+        inc.lastSeen ? `last seen ${new Date(inc.lastSeen).toLocaleString()}` : null,
+        inc.trackState === "tracking" ? "still being tracked" : (inc.endReason || null)].filter(Boolean).join(" · "),
       colour: "#ef4444",
-      points: (inc.points || []).map((p) => ({ t: Date.parse(p.timestamp), lat: p.lat, lon: p.lon, alt: p.alt, gs: p.speed, track: p.heading })),
+      points: (inc.points || []).map((p) => ({ t: Date.parse(p.timestamp), lat: p.lat, lon: p.lon, alt: p.alt, gs: p.speed, track: p.heading, sq: p.squawk })),
       home: Number.isFinite(Number(loc.lat)) ? { lat: Number(loc.lat), lon: Number(loc.lon) } : null,
       radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null
     });

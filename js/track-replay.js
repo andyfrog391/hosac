@@ -46,7 +46,7 @@
     const o = opts || {};
     const colour = o.colour || "#a855f7";
     const pts = (Array.isArray(o.points) ? o.points : [])
-      .map((p) => ({ t: num(p.t), lat: num(p.lat), lon: num(p.lon), alt: num(p.alt), gs: num(p.gs), track: num(p.track) }))
+      .map((p) => ({ t: num(p.t), lat: num(p.lat), lon: num(p.lon), alt: num(p.alt), gs: num(p.gs), track: num(p.track), sq: p.sq ? String(p.sq) : null }))
       .filter((p) => p.t != null && p.lat != null && p.lon != null)
       .sort((a, b) => a.t - b.t);
     const home = o.home && num(o.home.lat) != null && num(o.home.lon) != null ? { lat: Number(o.home.lat), lon: Number(o.home.lon) } : null;
@@ -152,6 +152,7 @@
         alt: isGap ? (f >= 1 ? b.alt : a.alt) : mix(a.alt, b.alt),
         gs: f >= 0.5 ? b.gs : a.gs,
         track: f >= 0.5 ? b.track : a.track,
+        sq: f >= 0.5 ? b.sq : a.sq,
         gap: isGap && f < 1 && p > tl[i]
       };
     }
@@ -167,6 +168,7 @@
       if (s.alt != null) bits.push(`${Math.round(s.alt).toLocaleString()} ft`);
       if (s.gs != null) bits.push(`${Math.round(s.gs)} kt`);
       if (s.track != null) bits.push(`hdg ${Math.round(s.track)}°`);
+      if (s.sq) bits.push(`squawk ${s.sq}`);
       if (home) {
         const km = kmBetween(home.lat, home.lon, s.lat, s.lon);
         bits.push(`${(km * 0.621371).toFixed(1)} mi from you`);

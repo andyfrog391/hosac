@@ -307,14 +307,44 @@
 
   function saveEmergencyIncidents(list) {
     try {
-      localStorage.setItem(EMERGENCY_INCIDENTS_KEY, JSON.stringify(list.slice(0, 50)));
+      localStorage.setItem(EMERGENCY_INCIDENTS_KEY, JSON.stringify(list.slice(0, EMERGENCY_MAX_INCIDENTS)));
     } catch (_) {}
     window.emergencyIncidentsLog = list;
   }
 
+  // Emergency incidents keep a track: a point every 10 s (sooner if the squawk changes), up to
+  // 3 hours, so the whole incident can be replayed. Each new incident is followed by its ICAO hex
+  // until it is over (see followEmergencyAircraft).
+  const EMERGENCY_SAMPLE_MS = 10 * 1000;
+  const EMERGENCY_MAX_POINTS = 1080;
+  const EMERGENCY_MAX_INCIDENTS = 20;
+
+  function makeTrackPoint(src, nowMs) {
+    const lat = Number(src.lat), lon = Number(src.lon);
+    const alt = src.alt ?? src.alt_baro ?? src.alt_geom ?? null;
+    return {
+      timestamp: new Date(nowMs).toISOString(),
+      lat: Number.isFinite(lat) ? Math.round(lat * 1e5) / 1e5 : null,
+      lon: Number.isFinite(lon) ? Math.round(lon * 1e5) / 1e5 : null,
+      alt: alt === "ground" ? 0 : (alt != null && Number.isFinite(Number(alt)) ? Math.round(Number(alt)) : null),
+      speed: Number.isFinite(Number(src.gs ?? src.speed)) ? Math.round(Number(src.gs ?? src.speed)) : null,
+      heading: Number.isFinite(Number(src.track ?? src.heading)) ? Math.round(Number(src.track ?? src.heading)) : null,
+      squawk: String(src.squawk ?? "").trim() || null
+    };
+  }
+
+  function appendTrackPoint(points, point, nowMs) {
+    const out = Array.isArray(points) ? points.slice() : [];
+    const last = out[out.length - 1];
+    const lastT = last ? Date.parse(last.timestamp) : 0;
+    if (!last || !Number.isFinite(lastT) || nowMs - lastT >= EMERGENCY_SAMPLE_MS || (last.squawk || null) !== point.squawk) out.push(point);
+    return out.slice(-EMERGENCY_MAX_POINTS);
+  }
+
   function recordEmergencyPoint(entry, statusOverride) {
     const list = loadEmergencyIncidents();
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const normCallsign = String(entry.callsign || "").trim().toUpperCase();
     const normHex = String(entry.hex || "").trim().toUpperCase();
     const incidentId = `${normCallsign || normHex || "AC"}-${entry.squawk || "EMG"}`;
@@ -324,35 +354,37 @@
       idx = list.findIndex((item) => String(item.callsign || "").toUpperCase() === normCallsign && item.squawk === entry.squawk);
     }
 
-    const point = {
-      timestamp: nowIso,
-      lat: Number.isFinite(Number(entry.lat)) ? Number(entry.lat) : null,
-      lon: Number.isFinite(Number(entry.lon)) ? Number(entry.lon) : null,
-      alt: entry.alt != null ? entry.alt : null,
-      speed: entry.gs ?? entry.speed ?? null,
-      heading: entry.track ?? entry.heading ?? null,
-      range: entry.range || "Range N/A"
-    };
+    const point = makeTrackPoint(entry, nowMs);
 
     if (idx >= 0) {
       const existing = list[idx];
-      const points = Array.isArray(existing.points) ? existing.points.slice(-120) : [];
-      points.push(point);
+      // Squawking an emergency again after its incident had finished: follow it again.
+      const reopen = !existing.following && existing.trackState && existing.trackState !== "tracking" && normHex;
       list[idx] = Object.assign({}, existing, {
         callsign: entry.callsign || existing.callsign,
         hex: entry.hex || existing.hex,
         squawk: entry.squawk || existing.squawk,
         squawkLabel: entry.squawkLabel || existing.squawkLabel,
         lastSeen: nowIso,
+        trackLastSeen: nowIso,
         lastRange: entry.range || existing.lastRange,
         lastAlt: entry.alt != null ? entry.alt : existing.lastAlt,
         status: statusOverride || existing.status || "active",
-        reviewed: false,
-        points
-      });
+        squawkEndedAt: null,
+        reviewed: existing.status === statusOverride ? existing.reviewed : false,
+        points: appendTrackPoint(existing.points, point, nowMs)
+      }, reopen ? { following: true, trackState: "tracking", endReason: null, endedAt: null } : {});
       const updated = list.splice(idx, 1)[0];
       list.unshift(updated);
     } else {
+      // A new squawk from an aircraft already being followed replaces the older incident's tracking.
+      if (normHex) {
+        list.forEach((item, i) => {
+          if (item.following && String(item.hex || "").toUpperCase() === normHex) {
+            list[i] = Object.assign({}, item, { following: false, trackState: "ended", endReason: `Changed to squawk ${entry.squawk}`, endedAt: nowIso });
+          }
+        });
+      }
       list.unshift({
         id: incidentId,
         callsign: entry.callsign || incidentId,
@@ -361,15 +393,111 @@
         squawkLabel: entry.squawkLabel || EMERGENCY_SQUAWKS[entry.squawk] || "Aircraft Emergency",
         firstSeen: nowIso,
         lastSeen: nowIso,
+        trackLastSeen: nowIso,
         lastRange: entry.range || "Range N/A",
         lastAlt: entry.alt != null ? entry.alt : null,
         status: statusOverride || "active",
         reviewed: false,
+        following: Boolean(normHex),
+        trackState: normHex ? "tracking" : null,
         points: [point]
       });
     }
 
     saveEmergencyIncidents(list);
+  }
+
+  /* Follow each emergency aircraft until the incident is over, wherever it goes: from the normal
+     feed while it's nearby, otherwise by asking the aircraft worker for that one aircraft (every
+     15 s). Finishes when it lands, when it's been out of coverage for 10 minutes, 2 hours after its
+     squawk went back to normal, or after 6 hours at most. */
+  const AIRCRAFT_WORKER_URL = "https://aircraft.andrew-froggatt01.workers.dev";
+  const FOLLOW_POLL_MS = 15 * 1000;
+  const FOLLOW_LOST_MS = 10 * 60 * 1000;
+  const FOLLOW_AFTER_SQUAWK_MS = 2 * 3600 * 1000;
+  const FOLLOW_MAX_MS = 6 * 3600 * 1000;
+  const followPolledAt = new Map(); // hex -> last worker request (ms)
+
+  function isOnGround(ac) {
+    if (ac.alt_baro === "ground" || ac.ground === true) return true;
+    const alt = Number(ac.alt_baro ?? ac.alt_geom);
+    const gs = Number(ac.gs);
+    return Number.isFinite(alt) && alt < 400 && Number.isFinite(gs) && gs < 30;
+  }
+
+  function updateIncident(id, fn) {
+    const list = loadEmergencyIncidents();
+    const idx = list.findIndex((x) => x.id === id);
+    if (idx < 0 || !list[idx].following) return;
+    const next = fn(Object.assign({}, list[idx]));
+    if (!next) return;
+    list[idx] = next;
+    saveEmergencyIncidents(list);
+  }
+
+  function finishFollow(inc, state, reason) {
+    return Object.assign(inc, { following: false, trackState: state, endReason: reason, endedAt: new Date().toISOString() });
+  }
+
+  function followUpdate(id, ac, nowMs) {
+    updateIncident(id, (inc) => {
+      const sq = String(ac.squawk ?? "").trim();
+      const emergencyNow = Object.prototype.hasOwnProperty.call(EMERGENCY_SQUAWKS, sq);
+      const nowIso = new Date(nowMs).toISOString();
+      const { lat, lon } = getActiveCoords();
+      inc.points = appendTrackPoint(inc.points, makeTrackPoint(ac, nowMs), nowMs);
+      inc.trackLastSeen = nowIso;
+      inc.lastSeen = nowIso;
+      inc.lastRange = formatRange(lat, lon, ac.lat, ac.lon).text;
+      const alt = ac.alt_baro ?? ac.alt_geom;
+      if (alt != null) inc.lastAlt = alt;
+      inc.currentSquawk = sq || null;
+      if (emergencyNow) inc.squawkEndedAt = null;
+      else if (!inc.squawkEndedAt) inc.squawkEndedAt = nowIso;
+      if (isOnGround(ac)) return finishFollow(inc, "landed", "Landed");
+      if (inc.squawkEndedAt && nowMs - Date.parse(inc.squawkEndedAt) > FOLLOW_AFTER_SQUAWK_MS) return finishFollow(inc, "ended", "Squawk back to normal for 2 hours");
+      if (nowMs - Date.parse(inc.firstSeen) > FOLLOW_MAX_MS) return finishFollow(inc, "ended", "Followed for 6 hours");
+      return inc;
+    });
+  }
+
+  function followMissing(id, nowMs) {
+    updateIncident(id, (inc) => {
+      const last = Date.parse(inc.trackLastSeen || inc.lastSeen);
+      if (Number.isFinite(last) && nowMs - last > FOLLOW_LOST_MS) {
+        const pts = inc.points || [];
+        const lastPt = pts[pts.length - 1];
+        const low = lastPt && Number.isFinite(Number(lastPt.alt)) && Number(lastPt.alt) < 1500;
+        return finishFollow(inc, "lost", low ? "Lost from coverage at low level (probably landed)" : "Lost from coverage");
+      }
+      return null;
+    });
+  }
+
+  function followEmergencyAircraft(list) {
+    const tracking = loadEmergencyIncidents().filter((i) => i.following && i.hex);
+    if (!tracking.length) return;
+    const byHex = new Map();
+    list.forEach((a) => { if (a && a.hex) byHex.set(String(a.hex).toLowerCase(), a); });
+    const now = Date.now();
+    tracking.forEach((inc) => {
+      const hex = String(inc.hex).toLowerCase();
+      const ac = byHex.get(hex);
+      if (ac && Number.isFinite(Number(ac.lat)) && Number.isFinite(Number(ac.lon))) {
+        followUpdate(inc.id, ac, now);
+        return;
+      }
+      if (now - (followPolledAt.get(hex) || 0) < FOLLOW_POLL_MS) { followMissing(inc.id, now); return; }
+      followPolledAt.set(hex, now);
+      fetch(`${AIRCRAFT_WORKER_URL}/hex/${encodeURIComponent(hex)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          const a = j && Array.isArray(j.ac) ? j.ac[0] : null;
+          if (a && Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lon))) followUpdate(inc.id, a, Date.now());
+          else followMissing(inc.id, Date.now());
+        })
+        .catch(() => followMissing(inc.id, Date.now()));
+    });
   }
 
   function markEmergencyIncidentReviewed(incidentId) {
@@ -1061,7 +1189,8 @@
       metOfficeAlerts.map((w) => w.id).join(","),
       aircraftAlerts.map((a) => a.id).join(","),
       uavAlerts.map((u) => u.hex || u.callsign).join(","),
-      unreviewedAcCount
+      unreviewedAcCount,
+      incidents.map((i) => `${i.id}:${i.trackState || ""}:${i.squawkEndedAt ? 1 : 0}`).join(",")
     ].join("|");
     if (alertSig !== lastAlertSig) {
       lastAlertSig = alertSig;
@@ -1309,6 +1438,8 @@
     if (changedStatus) {
       saveEmergencyIncidents(updatedIncidents);
     }
+
+    followEmergencyAircraft(list);
 
     aircraftAlerts = Array.from(activeByKey.values());
 

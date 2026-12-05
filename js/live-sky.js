@@ -83,16 +83,35 @@
     starMag[i] = DATA.stars[i * 4 + 2];
     starColor[i] = bvColor(DATA.stars[i * 4 + 3]);
   }
-  const lineEqj = DATA.lines.map((pts) => {
+  // lines: [conAbbr, [ra,dec,...]]
+  const lineEqj = DATA.lines.map(([con, pts]) => {
     const out = [];
     for (let i = 0; i < pts.length; i += 2) out.push(eqj(pts[i], pts[i + 1]));
-    return out;
+    return { con, pts: out };
   });
-  const consEqj = DATA.cons.map((c) => ({ v: eqj(c[0], c[1]), name: c[2] }));
+  // cons: [ra, dec, latin, abbr, genitive, english]
+  const consEqj = DATA.cons.map((c) => ({ v: eqj(c[0], c[1]), name: c[2], abbr: c[3], gen: c[4], en: c[5] }));
+  const consByAbbr = {};
+  consEqj.forEach((c) => { consByAbbr[c.abbr] = c; });
+  // dsos (Messier): [ra, dec, mag, "M31", common name, type, NGC, size]
+  const dsoList = (DATA.dsos || []).map((d) => ({ eq: eqj(d[0], d[1]), ra: d[0], dec: d[1], mag: d[2], id: d[3], name: d[4], type: d[5], ngc: d[6], size: d[7] }));
+  const DSO_TYPES = {
+    s: "Spiral galaxy", e: "Elliptical galaxy", i: "Irregular galaxy", gc: "Globular star cluster",
+    oc: "Open star cluster", pn: "Planetary nebula", sfr: "Star-forming nebula", rn: "Reflection nebula",
+    snr: "Supernova remnant", pos: "Star group / asterism"
+  };
+  const starName = (i) => (DATA.names[i] ? DATA.names[i][0] : null);
+
+  // What the eye can realistically see from a UK garden vs. through a small telescope.
+  const VIS = {
+    eye: { starLimit: 4.5, dsoLimit: 4.6, label: "👁 Naked eye" },
+    scope: { starLimit: 6.0, dsoLimit: 99, label: "🔭 Telescope" }
+  };
+  const SCOPE_ONLY_BODIES = { Uranus: true, Neptune: true };
 
   // ---------- state ----------
   const prefs = Object.assign(
-    { mode: "point", lines: true, labels: true, aircraft: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT },
+    { mode: "point", vis: "eye", lines: true, labels: true, aircraft: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT },
     (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (_) { return {}; } })()
   );
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {} };
@@ -102,7 +121,7 @@
   let running = false, rafId = null, lastFrame = 0, dirty = true;
   let resizeObs = null;
 
-  const sky = { at: 0, starEnu: new Float64Array(starCount * 3), lineEnu: [], consEnu: [], bodies: [], sunAlt: -90, observer: null, lat: 0, lon: 0 };
+  const sky = { at: 0, starEnu: new Float64Array(starCount * 3), lineEnu: [], consEnu: [], dsoEnu: [], bodies: [], sunAlt: -90, observer: null, lat: 0, lon: 0, m: null };
   let aircraftAt = 0, aircraftList = [];
   let hitTargets = [];
   let selected = null; // { kind, key }
@@ -143,8 +162,10 @@
       sky.starEnu[i * 3 + 1] = e[1];
       sky.starEnu[i * 3 + 2] = e[2];
     }
-    sky.lineEnu = lineEqj.map((pts) => pts.map(toEnu));
-    sky.consEnu = consEqj.map((c) => ({ v: toEnu(c.v), name: c.name }));
+    sky.m = m;
+    sky.lineEnu = lineEqj.map((l) => ({ con: l.con, pts: l.pts.map(toEnu) }));
+    sky.consEnu = consEqj.map((c) => Object.assign({}, c, { v: toEnu(c.v) }));
+    sky.dsoEnu = dsoList.map((d) => Object.assign({}, d, { v: toEnu(d.eq) }));
 
     sky.bodies = BODIES.map((b) => {
       try {
@@ -399,12 +420,15 @@
     });
   }
 
-  function drawConstellations(fov) {
-    if (!prefs.lines) return;
-    ctx.strokeStyle = "rgba(125, 160, 220, 0.38)";
-    ctx.lineWidth = 1;
+  function selectedCon() {
+    return selected && selected.kind === "con" ? selected.key : null;
+  }
+
+  function strokeConLines(filterCon) {
     ctx.beginPath();
-    for (const pts of sky.lineEnu) {
+    for (const l of sky.lineEnu) {
+      if (filterCon && l.con !== filterCon) continue;
+      const pts = l.pts;
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i];
         if (a[2] < -0.05 && b[2] < -0.05) continue;
@@ -415,24 +439,96 @@
       }
     }
     ctx.stroke();
+  }
 
-    if (prefs.labels && fov <= 105) {
-      ctx.font = "600 10px system-ui, sans-serif";
-      ctx.fillStyle = "rgba(147, 180, 230, 0.55)";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      for (const c of sky.consEnu) {
-        if (c.v[2] < 0.03) continue;
-        const p = project(c.v);
-        if (!p || p[0] < 0 || p[0] > cssW || p[1] < 0 || p[1] > cssH) continue;
-        ctx.fillText(c.name.toUpperCase(), p[0], p[1]);
+  function drawConstellationLines() {
+    const sel = selectedCon();
+    if (prefs.lines) {
+      ctx.strokeStyle = sel ? "rgba(125, 160, 220, 0.22)" : "rgba(125, 160, 220, 0.4)";
+      ctx.lineWidth = 1;
+      strokeConLines(null);
+    }
+    if (sel) {
+      // Tapped constellation: highlighted even when lines are switched off.
+      ctx.strokeStyle = "rgba(186, 214, 255, 0.95)";
+      ctx.lineWidth = 2.2;
+      strokeConLines(sel);
+    }
+  }
+
+  function drawConstellationLabels(fov) {
+    const sel = selectedCon();
+    if (!prefs.labels && !sel) return;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const size = fov > 90 ? 12 : fov > 50 ? 13 : 15;
+    for (const c of sky.consEnu) {
+      const isSel = c.abbr === sel;
+      if (!isSel && (!prefs.labels || c.v[2] < 0.02)) continue;
+      const p = project(c.v);
+      if (!p || p[0] < 0 || p[0] > cssW || p[1] < 0 || p[1] > cssH) continue;
+      ctx.font = `${isSel ? 800 : 700} ${isSel ? size + 3 : size}px system-ui, sans-serif`;
+      if ("letterSpacing" in ctx) ctx.letterSpacing = "1.5px";
+      ctx.fillStyle = isSel ? "rgba(219, 234, 254, 1)" : "rgba(165, 196, 245, 0.78)";
+      ctx.fillText(c.name.toUpperCase(), p[0], p[1]);
+      // English meaning underneath when it adds something (e.g. "Ursa Major" → "Great Bear").
+      if ((isSel || fov <= 70) && c.en && c.en !== c.name) {
+        if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+        ctx.font = `600 ${size - 2}px system-ui, sans-serif`;
+        ctx.fillStyle = isSel ? "rgba(191, 219, 254, 0.95)" : "rgba(147, 180, 230, 0.6)";
+        ctx.fillText(c.en, p[0], p[1] + size + 1);
       }
+      if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+    }
+  }
+
+  // Galaxies, nebulae and clusters (Messier catalogue), each with its own symbol.
+  function drawDsos(fov) {
+    const limit = VIS[prefs.vis].dsoLimit;
+    const zoom = Math.sqrt(POINT_FOV_DEFAULT / fov);
+    ctx.lineWidth = 1.2;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (const d of sky.dsoEnu) {
+      if (d.mag > limit || d.v[2] < 0) continue;
+      const p = project(d.v);
+      if (!p || p[0] < -10 || p[0] > cssW + 10 || p[1] < -10 || p[1] > cssH + 10) continue;
+      const r = Math.max(4, 5.5 * zoom);
+      const isSel = selected && selected.kind === "dso" && selected.key === d.id;
+      ctx.strokeStyle = isSel ? "#fde68a" : "rgba(253, 186, 116, 0.8)";
+      ctx.beginPath();
+      if (d.type === "s" || d.type === "e" || d.type === "i") {
+        ctx.ellipse(p[0], p[1], r * 1.5, r * 0.75, -0.5, 0, Math.PI * 2);   // galaxy
+      } else if (d.type === "gc") {
+        ctx.arc(p[0], p[1], r, 0, Math.PI * 2);                              // globular: circle + cross
+        ctx.moveTo(p[0] - r, p[1]); ctx.lineTo(p[0] + r, p[1]);
+        ctx.moveTo(p[0], p[1] - r); ctx.lineTo(p[0], p[1] + r);
+      } else if (d.type === "oc" || d.type === "pos") {
+        ctx.setLineDash([2, 2]);                                             // open cluster: dotted circle
+        ctx.arc(p[0], p[1], r * 1.1, 0, Math.PI * 2);
+      } else if (d.type === "pn") {
+        ctx.arc(p[0], p[1], r * 0.7, 0, Math.PI * 2);                        // planetary nebula
+        ctx.moveTo(p[0] + r * 1.3, p[1]); ctx.lineTo(p[0] + r * 0.7, p[1]);
+        ctx.moveTo(p[0] - r * 1.3, p[1]); ctx.lineTo(p[0] - r * 0.7, p[1]);
+      } else {
+        ctx.rect(p[0] - r, p[1] - r, r * 2, r * 2);                          // nebula / remnant: square
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (prefs.labels && (fov < 75 || d.mag < 5 || isSel)) {
+        ctx.font = "600 10px system-ui, sans-serif";
+        ctx.fillStyle = "rgba(253, 186, 116, 0.85)";
+        ctx.fillText(d.name && (fov < 45 || isSel || d.mag < 5) ? `${d.id} ${d.name}` : d.id, p[0] + r + 4, p[1]);
+      }
+      hitTargets.push({ x: p[0], y: p[1], r: Math.max(14, r + 6), prio: 2, kind: "dso", key: d.id });
     }
   }
 
   function drawStars(fov) {
     const zoom = Math.sqrt(POINT_FOV_DEFAULT / fov);
-    const limit = fov > 95 ? 4.6 : fov > 60 ? 5.0 : 5.2;
+    // Telescope mode shows fainter stars as you zoom in; naked eye stays at the eye's limit.
+    const visLimit = VIS[prefs.vis].starLimit;
+    const limit = prefs.vis === "eye" ? visLimit : (fov > 95 ? 5.0 : fov > 60 ? 5.5 : visLimit);
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (let i = 0; i < starCount; i++) {
@@ -449,9 +545,9 @@
       ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
-      const name = DATA.names[i];
-      if (name || mag < 3.2) hitTargets.push({ x: p[0], y: p[1], r: Math.max(10, r + 6), prio: 1, kind: "star", key: i, name: name || null, mag, v });
-      if (name && prefs.labels && (mag <= 1.6 || fov < 55)) {
+      const name = starName(i);
+      if (name || mag < 3.5) hitTargets.push({ x: p[0], y: p[1], r: Math.max(10, r + 6), prio: 1, kind: "star", key: i });
+      if (name && prefs.labels && (mag <= 1.6 || (fov < 55 && mag <= 3.0) || (fov < 30 && mag <= 4.0))) {
         ctx.font = "500 11px system-ui, sans-serif";
         ctx.fillStyle = "rgba(226, 232, 240, 0.75)";
         ctx.fillText(name, p[0] + r + 4, p[1]);
@@ -488,6 +584,7 @@
   function drawBodies(fov) {
     const zoom = Math.sqrt(POINT_FOV_DEFAULT / fov);
     for (const b of sky.bodies) {
+      if (prefs.vis === "eye" && SCOPE_ONLY_BODIES[b.id]) continue; // too faint to see unaided
       const p = project(b.v);
       if (!p || p[0] < -30 || p[0] > cssW + 30 || p[1] < -30 || p[1] > cssH + 30) continue;
       const belowHorizon = b.alt < 0;
@@ -602,8 +699,10 @@
     ctx.fillRect(0, 0, cssW, cssH);
 
     drawAltitudeRings();
-    drawConstellations(fov);
+    drawConstellationLines();
+    drawDsos(fov);
     drawStars(fov);
+    drawConstellationLabels(fov);
     drawGround();
     drawBodies(fov);
     drawAircraft();
@@ -638,6 +737,9 @@
         <button type="button" data-ls="point" style="${BTN}pointer-events:auto;">📱 Point at sky</button>
         <button type="button" data-ls="chart" style="${BTN}pointer-events:auto;">🗺 Chart</button>
         <span style="width:6px;"></span>
+        <button type="button" data-ls="eye" style="${BTN}pointer-events:auto;" title="Show what you can see unaided from a typical UK garden">👁 Naked eye</button>
+        <button type="button" data-ls="scope" style="${BTN}pointer-events:auto;" title="Add fainter stars, Uranus, Neptune and galaxies, nebulae and clusters">🔭 Telescope</button>
+        <span style="width:6px;"></span>
         <button type="button" data-ls="zoomout" style="${BTN}pointer-events:auto;" aria-label="Zoom out">−</button>
         <button type="button" data-ls="zoomin" style="${BTN}pointer-events:auto;" aria-label="Zoom in">+</button>
         <span style="width:6px;"></span>
@@ -646,9 +748,9 @@
         <button type="button" data-ls="aircraft" style="${BTN}pointer-events:auto;">✈ Aircraft</button>
         <button type="button" data-ls="red" style="${BTN}pointer-events:auto;">🔴 Red light</button>
       </div>
-      <div id="livesky-msg" style="display:none;position:absolute;top:46px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,4,4,0.9);border:1px solid #b91c1c;color:#fecaca;font-size:12px;font-weight:600;cursor:default;max-width:90%;text-align:center;"></div>
-      <div id="livesky-readout" style="position:absolute;left:10px;bottom:10px;padding:5px 9px;border-radius:8px;background:rgba(10,4,4,0.75);color:#fca5a5;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none;"></div>
-      <div id="livesky-info" style="display:none;position:absolute;right:10px;bottom:10px;max-width:280px;padding:9px 11px;border-radius:10px;background:rgba(10,4,4,0.9);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;line-height:1.45;"></div>
+      <div id="livesky-msg" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;top:46px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,4,4,0.9);border:1px solid #b91c1c;color:#fecaca;font-size:12px;font-weight:600;cursor:default;max-width:90%;text-align:center;"></div>
+      <div id="livesky-readout" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;position:absolute;left:10px;bottom:10px;padding:5px 9px;border-radius:8px;background:rgba(10,4,4,0.75);color:#fca5a5;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none;"></div>
+      <div id="livesky-info" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;right:10px;bottom:10px;width:min(340px, calc(100% - 20px));max-height:calc(100% - 70px);overflow-y:auto;padding:10px 12px;border-radius:10px;background:rgba(10,4,4,0.9);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;line-height:1.45;"></div>
     `;
     canvas = target.querySelector("#livesky-canvas");
     ctx = canvas.getContext("2d");
@@ -683,6 +785,8 @@
       }
       prefs.mode = "chart";
       stopSensors();
+    } else if (action === "eye" || action === "scope") {
+      prefs.vis = action;
     } else if (action === "zoomin" || action === "zoomout") {
       zoomBy(action === "zoomin" ? 1 / 1.25 : 1.25);
     } else if (action === "lines" || action === "labels" || action === "aircraft" || action === "red") {
@@ -702,7 +806,7 @@
 
   function syncHud() {
     if (!hud) return;
-    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, red: prefs.red };
+    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", eye: prefs.vis === "eye", scope: prefs.vis === "scope", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, red: prefs.red };
     hud.querySelectorAll("[data-ls]").forEach((btn) => {
       const k = btn.getAttribute("data-ls");
       if (k in on) {
@@ -736,35 +840,190 @@
     return t && t.date ? t.date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—";
   }
 
+  // ---- Wikipedia summaries (photo + plain-English description), cached ----
+  const wikiCache = new Map(); // title list key -> { title, extract, thumb, url } | null | Promise
+  const WIKI_TITLES = {
+    Sun: ["Sun"], Moon: ["Moon"], Mercury: ["Mercury (planet)"], Venus: ["Venus"], Mars: ["Mars"],
+    Jupiter: ["Jupiter"], Saturn: ["Saturn"], Uranus: ["Uranus"], Neptune: ["Neptune"]
+  };
+  // Offline fallback, so a planet still gets a description without internet.
+  const BODY_BLURB = {
+    Sun: "Our star: a ball of hot plasma 109 times wider than Earth, 150 million km away.",
+    Moon: "Earth's only natural satellite, about a quarter of Earth's width and 384,000 km away.",
+    Mercury: "The smallest planet and the closest to the Sun. Always low in twilight, so it's hard to spot.",
+    Venus: "The brightest planet, shrouded in thick cloud. Often called the morning or evening star.",
+    Mars: "The red planet: a cold desert world about half Earth's size, with the tallest volcano known.",
+    Jupiter: "The largest planet, a gas giant. Binoculars show up to four of its moons as tiny dots beside it.",
+    Saturn: "The ringed gas giant. Even a small telescope shows the rings.",
+    Uranus: "An ice giant tipped on its side. Just at the limit of naked-eye visibility; binoculars help.",
+    Neptune: "The most distant planet, an ice giant. Needs binoculars or a telescope."
+  };
+
+  function fetchWiki(titles) {
+    const key = titles.join("|");
+    if (wikiCache.has(key)) return wikiCache.get(key);
+    const p = (async () => {
+      for (const t of titles) {
+        try {
+          const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(t.replace(/ /g, "_"))}?redirect=true`);
+          if (!res.ok) continue;
+          const j = await res.json();
+          if (!j || j.type === "disambiguation" || !j.extract) continue;
+          return {
+            title: j.title,
+            extract: j.extract,
+            thumb: j.thumbnail && j.thumbnail.source,
+            url: (j.content_urls && j.content_urls.desktop && j.content_urls.desktop.page) || `https://en.wikipedia.org/wiki/${encodeURIComponent(t)}`
+          };
+        } catch (_) { /* offline or blocked: try the next title */ }
+      }
+      return null;
+    })().then((r) => { wikiCache.set(key, r); dirty = true; return r; });
+    wikiCache.set(key, p);
+    return p;
+  }
+
+  function wikiBlock(titles, fallbackText) {
+    const key = titles.join("|");
+    const w = wikiCache.has(key) ? wikiCache.get(key) : fetchWiki(titles);
+    const imgFilter = prefs.red ? "filter:grayscale(1) sepia(1) saturate(7) hue-rotate(-38deg) brightness(0.8);" : "";
+    if (w && typeof w.then === "function") {
+      return `<div style="margin:6px 0;color:#f87171;font-style:italic;">${fallbackText ? esc(fallbackText) : "Loading description…"}</div>`;
+    }
+    if (!w) return fallbackText ? `<div style="margin:6px 0;">${esc(fallbackText)}</div>` : "";
+    // Keep it to roughly three sentences on the tablet.
+    const sentences = w.extract.split(/(?<=[.!?])\s+(?=[A-Z“"(])/);
+    const short = sentences.slice(0, 3).join(" ").trim();
+    return `${w.thumb ? `<img src="${esc(w.thumb)}" alt="" style="float:right;width:96px;height:96px;object-fit:cover;border-radius:8px;margin:2px 0 6px 8px;border:1px solid rgba(248,113,113,0.35);${imgFilter}">` : ""}
+      <div style="margin:4px 0 6px;">${esc(short)}</div>
+      <a href="${esc(w.url)}" target="_blank" rel="noopener" style="color:#fca5a5;font-size:11px;">Read more on Wikipedia ↗</a>
+      <div style="clear:both;"></div>`;
+  }
+
+  const factRow = (label, value) => value == null || value === "" ? "" :
+    `<div style="display:flex;gap:8px;"><span style="color:#f87171;min-width:84px;">${esc(label)}</span><span style="color:#fee2e2;">${value}</span></div>`;
+  const dirText = (az, alt) => `${Math.round(az) % 360}° ${cardinal16(az)} · ${alt >= 0 ? `${Math.round(alt)}° up` : "below the horizon"}`;
+  const raHours = (raDeg) => (((raDeg % 360) + 360) % 360) / 15;
+  const conName = (abbr) => (consByAbbr[abbr] ? consByAbbr[abbr].name : abbr);
+  function constellationAt(raDeg, decDeg) {
+    try { return A.Constellation(raHours(raDeg), decDeg).symbol; } catch (_) { return null; }
+  }
+
+  function starColourText(bv) {
+    if (bv < 0) return "Blue-white (very hot, over 10,000 °C)";
+    if (bv < 0.3) return "White (about 7,500–10,000 °C)";
+    if (bv < 0.6) return "Yellow-white (about 6,000–7,500 °C)";
+    if (bv < 0.8) return "Yellow, like the Sun (about 5,500 °C)";
+    if (bv < 1.4) return "Orange (about 4,000–5,000 °C)";
+    return "Red-orange (cool, under 4,000 °C)";
+  }
+
+  function moonPhaseName(angle) {
+    const a = ((angle % 360) + 360) % 360;
+    if (a < 8 || a > 352) return "New Moon";
+    if (a < 82) return "Waxing crescent";
+    if (a < 98) return "First quarter";
+    if (a < 172) return "Waxing gibbous";
+    if (a < 188) return "Full Moon";
+    if (a < 262) return "Waning gibbous";
+    if (a < 278) return "Last quarter";
+    return "Waning crescent";
+  }
+
+  function visibilityHint(mag) {
+    if (mag <= 4.5) return "Visible to the naked eye";
+    if (mag <= 6) return "Naked eye from a dark site; easy in binoculars";
+    if (mag <= 9) return "Binoculars or a small telescope";
+    return "Needs a telescope";
+  }
+
+  function titleHtml(text, sub) {
+    return `<div style="font-size:15px;font-weight:800;color:#fff1f2;padding-right:18px;">${text}</div>${sub ? `<div style="color:#fca5a5;font-weight:600;margin-bottom:2px;">${sub}</div>` : ""}`;
+  }
+
   function refreshInfo() {
     if (!infoEl || !selected) return;
-    let html = "";
+    let html = "", dyn = "";
     if (selected.kind === "body") {
       const b = sky.bodies.find((x) => x.id === selected.key);
       if (!b) return clearSelection();
+      const now = new Date();
       if (!selected.riseSet || Date.now() - selected.riseSetAt > 60000) {
         try {
-          const start = new Date();
           selected.riseSet = {
-            rise: A.SearchRiseSet(b.id, sky.observer, +1, start, 1.5),
-            set: A.SearchRiseSet(b.id, sky.observer, -1, start, 1.5)
+            rise: A.SearchRiseSet(b.id, sky.observer, +1, now, 1.5),
+            set: A.SearchRiseSet(b.id, sky.observer, -1, now, 1.5)
           };
-        } catch (_) { selected.riseSet = {}; }
+          const eqJ = A.Equator(b.id, now, sky.observer, false, true);
+          selected.con = A.Constellation(eqJ.ra, eqJ.dec).symbol;
+          selected.distKm = b.id === "Moon"
+            ? A.GeoMoon(now).Length() * 149597870.7
+            : A.GeoVector(b.id, now, true).Length() * 149597870.7;
+        } catch (_) { selected.riseSet = selected.riseSet || {}; }
         selected.riseSetAt = Date.now();
       }
       const rs = selected.riseSet || {};
-      const extra = b.id === "Moon" && Number.isFinite(b.phase) ? ` · ${Math.round(b.phase * 100)}% lit` : "";
-      html = `<div style="font-size:14px;font-weight:800;color:#fff1f2;">${esc(b.label)}</div>
-        <div>${b.mag != null ? `Magnitude ${b.mag.toFixed(1)}${extra}` : extra.replace(" · ", "")}</div>
-        <div>${Math.round(b.az)}° ${cardinal16(b.az)} · ${b.alt >= 0 ? `${Math.round(b.alt)}° up` : "below the horizon"}</div>
-        <div>Rises ${fmtTime(rs.rise)} · Sets ${fmtTime(rs.set)}</div>`;
+      let distText = null;
+      if (Number.isFinite(selected.distKm)) {
+        const lightMin = selected.distKm / 299792.458 / 60;
+        distText = selected.distKm < 2e6
+          ? `${Math.round(selected.distKm).toLocaleString()} km (light takes ${(lightMin * 60).toFixed(1)} s)`
+          : `${(selected.distKm / 1e6).toFixed(selected.distKm < 1e9 ? 1 : 0)} million km (light takes ${lightMin < 90 ? `${lightMin.toFixed(1)} min` : `${(lightMin / 60).toFixed(1)} hours`})`;
+      }
+      const kind = b.id === "Sun" ? "Star" : b.id === "Moon" ? "Moon" : "Planet";
+      let phaseText = null;
+      if (b.id === "Moon") {
+        try { phaseText = `${moonPhaseName(A.MoonPhase(now))} · ${Math.round(b.phase * 100)}% lit`; } catch (_) {}
+      } else if ((b.id === "Venus" || b.id === "Mercury") && Number.isFinite(b.phase)) {
+        phaseText = `${Math.round(b.phase * 100)}% lit (shows phases like the Moon)`;
+      }
+      html = titleHtml(esc(b.label), kind)
+        + wikiBlock(WIKI_TITLES[b.id] || [b.id], BODY_BLURB[b.id])
+        ; dyn = factRow("Where now", dirText(b.az, b.alt))
+        + factRow("Rises / sets", `${fmtTime(rs.rise)} / ${fmtTime(rs.set)}`)
+        + factRow("Phase", phaseText ? esc(phaseText) : null)
+        + factRow("Brightness", b.mag != null ? `mag ${b.mag.toFixed(1)}` : null)
+        + factRow("Distance", distText ? esc(distText) : null)
+        + factRow("In", selected.con ? esc(conName(selected.con)) : null);
     } else if (selected.kind === "star") {
       const i = selected.key;
       const v = [sky.starEnu[i * 3], sky.starEnu[i * 3 + 1], sky.starEnu[i * 3 + 2]];
       const d = azAltFromEnu(v);
-      html = `<div style="font-size:14px;font-weight:800;color:#fff1f2;">${esc(DATA.names[i] || "Star")}</div>
-        <div>Magnitude ${starMag[i].toFixed(1)}</div>
-        <div>${Math.round(d.az)}° ${cardinal16(d.az)} · ${Math.round(d.alt)}° up</div>`;
+      const n = DATA.names[i];
+      const ra = DATA.stars[i * 4], dec = DATA.stars[i * 4 + 1];
+      const con = (n && n[2]) || constellationAt(ra, dec);
+      const desig = n && n[1] && consByAbbr[con] ? `${n[1]} ${consByAbbr[con].gen}` : null;
+      const name = n ? n[0] : "Star";
+      html = titleHtml(esc(name), desig ? esc(desig) : (n ? null : "Unnamed star"))
+        + (n ? wikiBlock([`${name} (star)`, name], null) : "")
+        ; dyn = factRow("Where now", dirText(d.az, d.alt))
+        + factRow("Brightness", `mag ${starMag[i].toFixed(1)}${starMag[i] < 1.5 ? " (one of the brightest)" : ""}`)
+        + factRow("Colour", esc(starColourText(DATA.stars[i * 4 + 3])))
+        + factRow("In", con ? esc(conName(con)) : null);
+    } else if (selected.kind === "dso") {
+      const dObj = sky.dsoEnu.find((x) => x.id === selected.key);
+      if (!dObj) return clearSelection();
+      const d = azAltFromEnu(dObj.v);
+      const con = constellationAt(dObj.ra, dObj.dec);
+      const num = dObj.id.replace(/^M/, "");
+      html = titleHtml(esc(dObj.name ? `${dObj.name}` : dObj.id), esc(`${dObj.id}${dObj.ngc ? ` · ${dObj.ngc}` : ""} · ${DSO_TYPES[dObj.type] || "Deep-sky object"}`))
+        + wikiBlock([`Messier ${num}`], null)
+        ; dyn = factRow("Where now", dirText(d.az, d.alt))
+        + factRow("Brightness", `mag ${dObj.mag.toFixed(1)}`)
+        + factRow("To see it", esc(visibilityHint(dObj.mag)))
+        + factRow("Size", dObj.size ? esc(`${dObj.size} arcmin (full Moon ≈ 30)`) : null)
+        + factRow("In", con ? esc(conName(con)) : null);
+    } else if (selected.kind === "con") {
+      const c = sky.consEnu.find((x) => x.abbr === selected.key);
+      if (!c) return clearSelection();
+      const d = azAltFromEnu(c.v);
+      let brightest = null;
+      for (let i = 0; i < starCount; i++) { const n = DATA.names[i]; if (n && n[2] === c.abbr) { brightest = `${n[0]} (${n[1] ? `${n[1]} ${c.gen}, ` : ""}mag ${starMag[i].toFixed(1)})`; break; } }
+      const titles = [`${c.name} (constellation)`, c.name];
+      html = titleHtml(esc(c.name), c.en && c.en !== c.name ? `“${esc(c.en)}” · constellation` : "Constellation")
+        + wikiBlock(titles, null)
+        ; dyn = factRow("Where now", dirText(d.az, d.alt))
+        + factRow("Brightest star", brightest ? esc(brightest) : null);
     } else if (selected.kind === "aircraft") {
       const a = aircraftList.find((x) => x.id === selected.key);
       if (!a) {
@@ -773,33 +1032,50 @@
         const d = azAltFromEnu(a.v);
         const ac = a.ac;
         const typ = [ac.t, ac.desc].filter(Boolean).join(" · ");
-        html = `<div style="font-size:14px;font-weight:800;color:#fff1f2;">✈ ${esc(a.callsign || ac.hex || "Aircraft")}</div>
-          ${typ ? `<div>${esc(typ)}</div>` : ""}
-          ${ac.r ? `<div>Reg ${esc(ac.r)}</div>` : ""}
-          <div>${Math.round(a.altFt).toLocaleString()} ft · ${(a.distKm * 0.621371).toFixed(1)} mi away</div>
-          <div>${Math.round(d.az)}° ${cardinal16(d.az)} · ${Math.round(d.alt)}° up</div>
-          <button type="button" data-ls-track="${esc(a.id)}" style="${BTN}margin-top:6px;">🎯 Track on main map</button>`;
+        html = titleHtml(`✈ ${esc(a.callsign || ac.hex || "Aircraft")}`, typ ? esc(typ) : "Aircraft")
+          + `<button type="button" data-ls-track="${esc(a.id)}" style="${BTN}margin:6px 0;">🎯 Track on main map</button>`;
+        dyn = factRow("Where now", dirText(d.az, d.alt))
+          + factRow("Altitude", `${Math.round(a.altFt).toLocaleString()} ft`)
+          + factRow("Distance", `${(a.distKm * 0.621371).toFixed(1)} mi`)
+          + factRow("Registration", ac.r ? esc(ac.r) : null);
       }
     }
     html += `<button type="button" data-ls-close style="position:absolute;top:4px;right:6px;background:none;border:0;color:#f87171;font-size:13px;cursor:pointer;" aria-label="Close">✕</button>`;
-    // Only rewrite when the content changes, so buttons stay clickable.
-    if (infoEl._html !== html) {
-      infoEl._html = html;
-      infoEl.innerHTML = html;
-      const close = infoEl.querySelector("[data-ls-close]");
+
+    // Static part (title, photo, description) is rebuilt only when it changes, so the photo
+    // doesn't flicker and scrolling isn't reset; the live facts are updated every second.
+    let statEl = infoEl.querySelector("[data-info-static]");
+    let dynEl = infoEl.querySelector("[data-info-dyn]");
+    if (!statEl || !dynEl) {
+      infoEl.innerHTML = `<div data-info-static></div><div data-info-dyn style="margin-top:6px;border-top:1px solid rgba(248,113,113,0.25);padding-top:6px;"></div>`;
+      statEl = infoEl.querySelector("[data-info-static]");
+      dynEl = infoEl.querySelector("[data-info-dyn]");
+    }
+    if (statEl._html !== html) {
+      const wasNewObject = statEl._key !== `${selected.kind}:${selected.key}`;
+      statEl._html = html;
+      statEl._key = `${selected.kind}:${selected.key}`;
+      statEl.innerHTML = html;
+      if (wasNewObject) infoEl.scrollTop = 0;
+      const close = statEl.querySelector("[data-ls-close]");
       if (close) close.onclick = (e) => { e.stopPropagation(); clearSelection(); };
-      const track = infoEl.querySelector("[data-ls-track]");
+      const track = statEl.querySelector("[data-ls-track]");
       if (track) track.onclick = (e) => {
         e.stopPropagation();
         if (typeof window.startAircraftTracking === "function") window.startAircraftTracking(track.getAttribute("data-ls-track"));
       };
+    }
+    if (dynEl._html !== dyn) {
+      dynEl._html = dyn;
+      dynEl.innerHTML = dyn;
+      dynEl.style.display = dyn ? "block" : "none";
     }
     infoEl.style.display = "block";
   }
 
   function clearSelection() {
     selected = null;
-    if (infoEl) { infoEl.style.display = "none"; infoEl._html = ""; }
+    if (infoEl) { infoEl.style.display = "none"; infoEl.innerHTML = ""; }
     dirty = true;
   }
 
@@ -811,10 +1087,30 @@
       const score = d - t.prio * 6; // prefer aircraft and planets over stars
       if (score < bestScore) { bestScore = score; best = t; }
     }
-    if (!best) return clearSelection();
-    selected = { kind: best.kind, key: best.key };
+    if (!best) {
+      // Nothing under the finger: select the constellation that patch of sky belongs to.
+      const con = constellationAtScreen(x, y);
+      if (!con) return clearSelection();
+      if (selected && selected.kind === "con" && selected.key === con) return clearSelection(); // tap again to clear
+      selected = { kind: "con", key: con };
+    } else {
+      selected = { kind: best.kind, key: best.key };
+    }
     dirty = true;
     refreshInfo();
+  }
+
+  // Screen point → J2000 RA/Dec (inverse of the EQJ→horizontal rotation) → IAU constellation.
+  function constellationAtScreen(x, y) {
+    if (!sky.m) return null;
+    const v = unprojectDir(x, y);
+    if (v[2] < -0.05) return null; // tapped the ground
+    const hor = [v[1], -v[0], v[2]]; // north, west, up
+    const m = sky.m;
+    const eq = [0, 1, 2].map((i) => m[i][0] * hor[0] + m[i][1] * hor[1] + m[i][2] * hor[2]);
+    const ra = Math.atan2(eq[1], eq[0]) / DEG;
+    const dec = Math.asin(Math.max(-1, Math.min(1, eq[2]))) / DEG;
+    return constellationAt(ra, dec);
   }
 
   // ---------- pointer: drag to look (chart mode), pinch / wheel to zoom, tap to select ----------
@@ -921,6 +1217,12 @@
   // Location changed: recompute on the next frame.
   window.addEventListener("hosac:location-updated", () => { sky.at = 0; dirty = true; });
 
-  const api = { mount, start, stop, isRunning: () => running, refresh: () => { sky.at = 0; dirty = true; } };
+  const api = {
+    mount, start, stop,
+    isRunning: () => running,
+    refresh: () => { sky.at = 0; dirty = true; },
+    // Open the details card for an object, e.g. select("body", "Saturn"), select("con", "Ori").
+    select: (kind, key) => { selected = { kind, key }; dirty = true; refreshInfo(); }
+  };
   window.HOSACLiveSky = api;
 })();

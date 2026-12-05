@@ -3174,6 +3174,7 @@
                 fillOpacity: 0.05,
                 interactive: false
             }).addTo(aircraftMap);
+            fitAircraftMapToRadius();
         } else {
             aircraftMap.setView([coords.lat, coords.lon], aircraftMap.getZoom());
             if (homeMarker) homeMarker.setLatLng([coords.lat, coords.lon]);
@@ -3188,6 +3189,26 @@
         }
     }
 
+    // Zoom the map so the whole range circle shows (e.g. 60 mi by day, 100 mi at night).
+    function fitAircraftMapToRadius() {
+        if (!aircraftMap || !aircraftRadiusCircle) return;
+        // Wait for the day / night layout swap to settle so the map knows its real size.
+        setTimeout(() => {
+            try {
+                aircraftMap.invalidateSize();
+                const size = aircraftMap.getSize();
+                if (!size || size.x < 50 || size.y < 50) return;
+                // Whole zoom levels keep the tiles crisp; round up when the circle nearly fits, so it
+                // fills the map rather than sitting small in the middle (its edge may just touch the sides).
+                const bounds = aircraftRadiusCircle.getBounds();
+                aircraftMap.options.zoomSnap = 0.05;
+                const exact = aircraftMap.getBoundsZoom(bounds, false, L.point(16, 16));
+                aircraftMap.options.zoomSnap = 1;
+                aircraftMap.setView(bounds.getCenter(), Math.floor(exact + 0.4), { animate: true });
+            } catch (_) {}
+        }, 400);
+    }
+
     function updateAircraftRadiusCircle() {
         const coords = getSafeCoords();
         const radiusMeters = getSafeRadiusKm() * 1000;
@@ -3200,9 +3221,11 @@
     function setAircraftTrackingRadius(radiusKm) {
         const parsed = Number(radiusKm);
         if (!Number.isFinite(parsed) || parsed <= 0) return;
+        const changed = Math.abs(parsed - currentAircraftRadiusKm) > 0.05;
         currentAircraftRadiusKm = parsed;
         currentAircraftRadius = parsed / KM_PER_MILE;
         updateAircraftRadiusCircle();
+        if (changed) fitAircraftMapToRadius();
         loadAircraft();
     }
 

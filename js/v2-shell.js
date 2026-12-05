@@ -10,6 +10,9 @@
     autoInvalidateMaps: true,
     showStaleBadges: true,
     aircraftTrackingRadiusKm: 105,
+    aircraftRadiusAuto: true,      // switch the aircraft range with day / night mode
+    aircraftRadiusDayMi: 60,
+    aircraftRadiusNightMi: 100,
     circleRadiusKm: 105,
     floodRadiusKm: 12,
     weatherWarningRadiusKm: 30,
@@ -73,6 +76,18 @@
       const el = document.getElementById(id);
       if (el) el.textContent = `${mi} mi`;
     });
+  }
+
+  // Day / night aircraft range: a tighter circle by day, a wider one at night when the sky is quieter.
+  function applyDayNightAircraftRadius(isNight) {
+    if (!state.settings.aircraftRadiusAuto) return false;
+    const mi = Number(isNight ? state.settings.aircraftRadiusNightMi : state.settings.aircraftRadiusDayMi);
+    if (!Number.isFinite(mi) || mi <= 0) return false;
+    const km = Math.round(mi * KM_PER_MILE * 10) / 10;
+    if (Math.abs((Number(state.settings.aircraftTrackingRadiusKm) || 0) - km) < 0.05) return false;
+    state.settings.aircraftTrackingRadiusKm = km;
+    saveSettings();
+    return true;
   }
 
   function syncTrackingRadiusGlobals() {
@@ -1115,9 +1130,23 @@
         <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;">
           <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;">
             <span>Aircraft Tracking Radius (km)</span>
-            <input type="number" id="opt-aircraft-tracking-radius" min="10" max="600" step="5" value="${acKm}" style="width:120px;padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;">
-            <small id="opt-aircraft-tracking-radius-conv" style="color:#94a3b8;">≈ ${Math.round(kmToMiles(acKm))} mi</small>
+            <input type="number" id="opt-aircraft-tracking-radius" min="10" max="600" step="5" value="${acKm}" ${state.settings.aircraftRadiusAuto ? "disabled title=\"Set automatically by day / night mode\"" : ""} style="width:120px;padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;${state.settings.aircraftRadiusAuto ? "opacity:0.55;" : ""}">
+            <small id="opt-aircraft-tracking-radius-conv" style="color:#94a3b8;">≈ ${Math.round(kmToMiles(acKm))} mi${state.settings.aircraftRadiusAuto ? " (auto)" : ""}</small>
           </label>
+          <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+            <label style="display:flex;align-items:center;gap:6px;">
+              <input type="checkbox" id="opt-aircraft-radius-auto" ${state.settings.aircraftRadiusAuto ? "checked" : ""}>
+              <span>Change with day / night mode</span>
+            </label>
+            <div style="display:flex;gap:10px;align-items:center;">
+              <label style="display:flex;align-items:center;gap:4px;">☀ Day
+                <input type="number" id="opt-aircraft-radius-day" min="5" max="370" step="5" value="${state.settings.aircraftRadiusDayMi}" style="width:64px;padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;"> mi
+              </label>
+              <label style="display:flex;align-items:center;gap:4px;">🌙 Night
+                <input type="number" id="opt-aircraft-radius-night" min="5" max="370" step="5" value="${state.settings.aircraftRadiusNightMi}" style="width:64px;padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;"> mi
+              </label>
+            </div>
+          </div>
           <div style="display:flex;flex-direction:column;gap:4px;font-size:13px;max-width:190px;">
             <span>Emergency Circle</span>
             <strong style="padding:4px 0;">Follows aircraft range</strong>
@@ -1193,6 +1222,26 @@
       if (conv) conv.textContent = `≈ ${Math.round(kmToMiles(val))} mi`;
       saveSettings();
       syncTrackingRadiusGlobals();
+    });
+
+    // Day / night aircraft range
+    document.getElementById("opt-aircraft-radius-auto")?.addEventListener("change", (e) => {
+      state.settings.aircraftRadiusAuto = Boolean(e.target.checked);
+      saveSettings();
+      if (applyDayNightAircraftRadius(themeIsNight())) syncTrackingRadiusGlobals();
+      renderSettingsOverlay(container);
+    });
+    [["opt-aircraft-radius-day", "aircraftRadiusDayMi"], ["opt-aircraft-radius-night", "aircraftRadiusNightMi"]].forEach(([id, key]) => {
+      document.getElementById(id)?.addEventListener("change", (e) => {
+        const val = Math.max(5, Math.min(370, Number(e.target.value) || defaultSettings[key]));
+        e.target.value = String(val);
+        state.settings[key] = val;
+        saveSettings();
+        if (applyDayNightAircraftRadius(themeIsNight())) {
+          syncTrackingRadiusGlobals();
+          renderSettingsOverlay(container);
+        }
+      });
     });
 
     document.getElementById("opt-weather-radius")?.addEventListener("input", (e) => {
@@ -1508,6 +1557,7 @@
   }
 
   function bindShellEvents() {
+    applyDayNightAircraftRadius(themeIsNight());
     syncTrackingRadiusGlobals();
     document.addEventListener("click", handleDelegatedClick, true);
     // night-mode.js writes "NIGHT SKY" into the header pill when the theme flips; put an active alert back.
@@ -1522,6 +1572,10 @@
     state.nightMode = themeIsNight();
     window.addEventListener("hosac:sky-mode-changed", (e) => {
       state.nightMode = Boolean(e && e.detail ? e.detail.isNight : themeIsNight());
+      if (applyDayNightAircraftRadius(state.nightMode)) {
+        syncTrackingRadiusGlobals();
+        if (state.activeOverlay === "settings") rerenderActiveOverlay();
+      }
       invalidateAllMaps();
       syncHealthUI();
     });

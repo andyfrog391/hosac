@@ -107,7 +107,8 @@
           <div class="pane-toolbar">
             <h2 class="pane-title">Astronomical Intelligence</h2>
             <div class="pill-group" role="tablist" aria-label="Night Sky Modes">
-              <button type="button" class="pill-btn active" id="astro-mode-sky" data-astro-mode="sky">Sky Chart</button>
+              <button type="button" class="pill-btn active" id="astro-mode-live" data-astro-mode="live">Live Sky</button>
+              <button type="button" class="pill-btn" id="astro-mode-sky" data-astro-mode="sky">Stellarium</button>
               <button type="button" class="pill-btn" id="astro-mode-globe" data-astro-mode="globe">Sat Track</button>
               <button type="button" class="pill-btn" id="astro-mode-aurora" data-astro-mode="aurora">Aurora</button>
             </div>
@@ -258,6 +259,9 @@
   <script src="js/weather.js"></script>
   <script src="js/aircraft.js"></script>
   <script src="js/alerts.js"></script>
+  <script src="vendor/astronomy-engine/astronomy.browser.min.js"></script>
+  <script src="vendor/sky/sky-data.js"></script>
+  <script src="js/live-sky.js"></script>
   <script src="js/astronomy.js"></script>
   <script src="js/app.js"></script>
   <script src="js/night-mode.js"></script>

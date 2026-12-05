@@ -4510,4 +4510,7 @@
     window.startAircraftTracking = startAircraftTracking;
     window.stopAircraftTracking = stopAircraftTracking;
     window.toggleFollowAircraft = toggleFollowAircraft;
+    // Used by the Live Sky view so aircraft there use the same colours as on the main map.
+    window.HOSAC_aircraftColour = acxIconFill;
+    window.HOSAC_aircraftId = (ac) => getAircraftId(ac, ac && ac.lat, ac && ac.lon);
 })();

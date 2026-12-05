@@ -30,6 +30,9 @@
     if (m === "sky" || m === "starmap" || m === "chart" || m === "stellarium") {
       return "sky";
     }
+    if (m === "live" || m === "livesky" || m === "live-sky") {
+      return "live";
+    }
     if (m === "aurora" || m === "northern-lights") {
       return "aurora";
     }
@@ -51,6 +54,7 @@
   function getActiveFrameHostId() {
     if (activeAstroMode === "globe") return "astro-sattrack-host";
     if (activeAstroMode === "sky") return "astro-stellarium-host";
+    if (activeAstroMode === "live") return "astro-livesky-host";
     return null;
   }
 
@@ -171,6 +175,7 @@
         <div class="astro-stage-wrap" style="position:relative;width:100%;height:100%;display:flex;flex-direction:column;background:#020617;overflow:hidden;">
           <div id="astro-sattrack-host" style="display:none;width:100%;height:100%;background:#020617;"></div>
           <div id="astro-stellarium-host" style="display:none;width:100%;height:100%;background:#020617;"></div>
+          <div id="astro-livesky-host" style="display:none;position:relative;width:100%;height:100%;overflow:hidden;background:#02050d;"></div>
           <div id="astro-aurora-host" style="display:none;width:100%;height:100%;padding:14px;overflow-y:auto;background:#040814;"></div>
         </div>
       `;
@@ -204,7 +209,7 @@
   }
 
   function clearExpandedClasses() {
-    ["astro-sattrack-host", "astro-stellarium-host"].forEach((id) => {
+    ["astro-sattrack-host", "astro-stellarium-host", "astro-livesky-host"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) applyHostExpandStyles(el, false);
     });
@@ -291,14 +296,16 @@
       ? `<button type="button" id="btn-copy-astro-coords" class="pill-btn" title="Copy coordinates">📋 ${esc(lat.toFixed(2))}, ${esc(lon.toFixed(2))}</button>`
       : "";
 
-    const hasExpandableFrame = activeAstroMode === "sky" || activeAstroMode === "globe";
+    const hasExpandableFrame = activeAstroMode === "sky" || activeAstroMode === "globe" || activeAstroMode === "live";
     const expandBtn = hasExpandableFrame
       ? `<button type="button" id="btn-toggle-astro-expand" class="pill-btn">${stageExpanded ? "↙ Normal Size" : "⛶ Expand"}</button>`
       : "";
 
     const externalUrl = activeAstroMode === "globe" ? getAzmthTargetUrl() : buildStellariumUrl();
     const externalLabel = activeAstroMode === "globe" ? "Open azmth ↗" : "Open Stellarium ↗";
-    const openExternalBtn = `<a href="${esc(externalUrl)}" target="_blank" rel="noopener noreferrer" class="pill-btn" style="text-decoration:none;display:inline-flex;align-items:center;">${esc(externalLabel)}</a>`;
+    const openExternalBtn = activeAstroMode === "live"
+      ? ""
+      : `<a href="${esc(externalUrl)}" target="_blank" rel="noopener noreferrer" class="pill-btn" style="text-decoration:none;display:inline-flex;align-items:center;">${esc(externalLabel)}</a>`;
 
     const nowBtn = activeAstroMode === "sky"
       ? `<button type="button" id="btn-astro-sky-now" class="pill-btn" title="Re-sync the sky chart to the current time and your location">⟳ Now</button>`
@@ -360,7 +367,9 @@
     }
 
     const info = getAuroraVisibility(new Date());
-    if (activeAstroMode === "sky") {
+    if (activeAstroMode === "live") {
+      setText("astro-sky-readout", "● LIVE SKY");
+    } else if (activeAstroMode === "sky") {
       setText("astro-sky-readout", "Stellarium");
       updateSkySyncBadge();
     } else if (activeAstroMode === "aurora") setText("astro-sky-readout", info.label);
@@ -734,7 +743,28 @@
     const satHost = document.getElementById("astro-sattrack-host");
     const stellariumHost = document.getElementById("astro-stellarium-host");
     const auroraHost = document.getElementById("astro-aurora-host");
+    const liveHost = document.getElementById("astro-livesky-host");
     if (!satHost || !stellariumHost || !auroraHost) return;
+
+    // Live Sky runs only while its tab is showing in night mode.
+    const liveSky = window.HOSACLiveSky;
+    if (liveHost) liveHost.style.display = activeAstroMode === "live" ? "block" : "none";
+    if (activeAstroMode === "live") {
+      satHost.style.display = "none";
+      auroraHost.style.display = "none";
+      stellariumHost.style.display = "none";
+      unloadStellarium();
+      if (liveSky && liveHost) {
+        liveSky.mount(liveHost);
+        if (isNightSkyActive()) liveSky.start(); else liveSky.stop();
+      } else if (liveHost && !liveHost.dataset.failedNote) {
+        liveHost.dataset.failedNote = "1";
+        liveHost.innerHTML = `<div style="padding:16px;color:#fca5a5;font-size:13px;">Live Sky couldn't load its star data. Try refreshing, or use the Stellarium tab.</div>`;
+      }
+      if (stageExpanded) setStageExpanded(true);
+      return;
+    }
+    if (liveSky) liveSky.stop();
 
     if (activeAstroMode === "sky") {
       satHost.style.display = "none";
@@ -808,7 +838,10 @@
 
     window.addEventListener("hosac:sky-mode-changed", (e) => {
       // Leaving night mode on any tab: drop Stellarium so tonight's chart starts fresh.
-      if (!(e && e.detail && e.detail.isNight)) unloadStellarium();
+      if (!(e && e.detail && e.detail.isNight)) {
+        unloadStellarium();
+        if (window.HOSACLiveSky) window.HOSACLiveSky.stop();
+      }
       refreshForCurrentGeolocation();
       setTimeout(drawAstroView, 60);
     });
@@ -832,7 +865,7 @@
 
   function initAstronomy() {
     bindControls();
-    setAstroMode("sky");
+    setAstroMode("live");
   }
 
   if (document.readyState === "loading") {

@@ -650,10 +650,26 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
   overflow: hidden;
 }
 
+/* Transport fills the whole screen (with a Back button) instead of floating as a pop-up */
+.overlay-backdrop.overlay-backdrop--full {
+  padding: 0;
+  background: var(--bg-surface);
+  backdrop-filter: none;
+}
+
 .overlay-panel.overlay-panel--map {
-  width: min(1400px, 96vw);
-  height: 90dvh;
-  max-height: 90dvh;
+  width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-radius: 0;
+}
+
+.overlay-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .overlay-panel--map .overlay-body {

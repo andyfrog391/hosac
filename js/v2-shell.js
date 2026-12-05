@@ -1413,9 +1413,14 @@
     const useCategory = category != null ? category : state.activeAlertCategory;
     if (title) title.textContent = getOverlayTitle(overlayName, useCategory);
 
-    // The ship map needs a bigger window than the text overlays.
+    // Transport (ships + trains) fills the screen and gets a Back button; the others stay pop-ups.
+    const full = overlayName === "transport";
     const panel = document.getElementById("overlay-panel");
-    if (panel) panel.classList.toggle("overlay-panel--map", overlayName === "transport");
+    if (panel) panel.classList.toggle("overlay-panel--map", full);
+    document.getElementById("overlay-backdrop")?.classList.toggle("overlay-backdrop--full", full);
+    document.getElementById("btn-overlay-back")?.classList.toggle("hidden", !full);
+    document.getElementById("btn-close-overlay")?.classList.toggle("hidden", full);
+    if (!full && window.HOSACRail) window.HOSACRail.stop();
 
     if (overlayName === "floods") renderFloodsOverlay(body);
     else if (overlayName === "alerts") renderAlertsOverlay(body, useCategory);
@@ -1459,6 +1464,12 @@
   }
 
   function closeOverlay() {
+    // Leaving Transport: stop the departure board refreshing and unload the ship map.
+    if (state.activeOverlay === "transport") {
+      if (window.HOSACRail) window.HOSACRail.stop();
+      const body = document.getElementById("overlay-body");
+      if (body) body.innerHTML = "";
+    }
     state.activeOverlay = null;
     const backdrop = document.getElementById("overlay-backdrop");
     if (backdrop) {
@@ -1578,6 +1589,7 @@
     window.addEventListener("hosac:sky-mode-changed", () => setTimeout(syncOpStatusPill, 0));
 
     document.getElementById("btn-close-overlay")?.addEventListener("click", closeOverlay);
+    document.getElementById("btn-overlay-back")?.addEventListener("click", closeOverlay);
     document.getElementById("overlay-backdrop")?.addEventListener("click", (e) => {
       if (e.target.id === "overlay-backdrop") closeOverlay();
     });

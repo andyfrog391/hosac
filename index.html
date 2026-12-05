@@ -31,8 +31,7 @@
 
       <nav class="cmd-header__nav" aria-label="Primary Navigation">
         <button type="button" class="nav-btn" id="btn-open-floods" data-open-overlay="floods">🌊 Floods</button>
-        <button type="button" class="nav-btn" id="btn-open-transport" data-open-overlay="transport">⚓ Maritime</button>
-        <button type="button" class="nav-btn" id="btn-open-trains" data-open-trains title="Live train map centred on your location (opens in its own window)">🚆 Trains</button>
+        <button type="button" class="nav-btn" id="btn-open-transport" data-open-overlay="transport" title="Ships and trains: live ship map and departures from your nearest stations">🚢 Transport</button>
         <button type="button" class="nav-btn" id="btn-open-alerts" data-open-overlay="alerts">
           🚨 Alerts <span id="nav-alert-count" class="nav-badge hidden">0</span>
         </button>
@@ -253,6 +252,8 @@
   </div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/rail/stations.js"></script>
+  <script src="js/rail.js"></script>
   <script src="js/v2-shell.js"></script>
   <script src="js/location.js"></script>
   <script src="js/weather.js"></script>

@@ -662,9 +662,61 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
   overflow: hidden;
 }
 
-.overlay-panel--map .overlay-body > .v2-maritime {
+.overlay-panel--map .overlay-body > .v2-maritime,
+.overlay-panel--map .overlay-body > .v2-transport-split {
   flex: 1 1 auto;
   min-height: 0;
+}
+
+/* Transport: ships (left) and trains (right) side by side */
+.v2-transport-split {
+  display: flex;
+  gap: 14px;
+  height: 100%;
+}
+
+.v2-transport-half {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.v2-transport-half > .v2-maritime,
+.v2-transport-half > .v2-rail {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#v2-transport-rail {
+  border-left: 1px solid var(--border-subtle);
+  padding-left: 14px;
+}
+
+/* Narrow screens: stack them and scroll */
+@media (max-width: 900px) {
+  .v2-transport-split {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .v2-transport-half {
+    flex: 0 0 auto;
+    min-height: 80dvh;
+  }
+
+  #v2-transport-rail {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 14px;
+  }
+}
+
+/* Rail map: darken the street map underneath; the railway lines on top keep their colours */
+.v2-rail-base {
+  filter: invert(0.92) hue-rotate(180deg) brightness(0.9) contrast(0.9);
 }
 
 .overlay-header {

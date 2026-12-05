@@ -864,6 +864,20 @@
     }
   }
 
+  // Transport = ships (left) and trains (right), side by side; stacked on a narrow screen.
+  function renderTransportSplit(container) {
+    if (window.HOSACRail) window.HOSACRail.stop();
+    container.innerHTML = `
+      <div class="v2-transport-split">
+        <section class="v2-transport-half" id="v2-transport-sea" aria-label="Ships"></section>
+        <section class="v2-transport-half" id="v2-transport-rail" aria-label="Trains"></section>
+      </div>`;
+    renderTransportOverlay(container.querySelector("#v2-transport-sea"));
+    const rail = container.querySelector("#v2-transport-rail");
+    if (window.HOSACRail) window.HOSACRail.render(rail);
+    else rail.innerHTML = `<p style="color:#94a3b8;font-size:12px;">Rail panel failed to load.</p>`;
+  }
+
   function renderTransportOverlay(container) {
     const viewKey = getMaritimeView();
     const tracked = getTrackedShip();
@@ -1382,7 +1396,7 @@
     const titles = {
       floods: "Flood Monitoring",
       alerts: "Alerts & Live Incidents",
-      transport: "Maritime · Live Ships (AIS)",
+      transport: "Transport · Ships & Trains",
       location: "Location & GPS",
       settings: "Settings",
       health: "Feed & System Health"
@@ -1405,7 +1419,7 @@
 
     if (overlayName === "floods") renderFloodsOverlay(body);
     else if (overlayName === "alerts") renderAlertsOverlay(body, useCategory);
-    else if (overlayName === "transport") renderTransportOverlay(body);
+    else if (overlayName === "transport") renderTransportSplit(body);
     else if (overlayName === "location") renderLocationOverlay(body);
     else if (overlayName === "settings") renderSettingsOverlay(body);
     else if (overlayName === "health") renderHealthOverlay(body);

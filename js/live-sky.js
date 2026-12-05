@@ -497,7 +497,7 @@
     }
     if (!sensor.firstAt) sensor.firstAt = nowMs;
     if (sensor.changes < 3 && nowMs - sensor.firstAt > STUCK_SENSOR_MS) {
-      sensorUnavailable("This tablet's motion sensor isn't reporting movement (it may not have a compass or gyroscope). Showing the chart: drag to look around, and use the compass strip to line it up.", 12000);
+      sensorUnavailable("This tablet's motion sensor isn't reporting movement (it may not have a compass or gyroscope). Showing the chart: drag to look around, and use the compass to line it up.", 12000);
       return;
     }
     if (sensor.changes < 3) return; // wait until the readings show they are live
@@ -1334,60 +1334,128 @@
     ctx.stroke();
   }
 
-  // Compass strip along the bottom: the direction you're facing, always on screen (even looking
-  // high up, when the horizon labels are out of view). Shows 45° either side of the centre.
-  function drawCompassStrip() {
-    const W = Math.min(440, cssW - 40);
-    if (W < 160) return;
-    const H = 30;
-    const x0 = CX - W / 2;
-    const y0 = cssH - H - (cssW < 900 ? 78 : 12); // clear of the readout and pass banner on narrow screens
-    const d = azAltFromEnu(cam.f);
-    const head = ((d.az % 360) + 360) % 360;
-    const span = 45, pxPerDeg = W / (span * 2);
-    ctx.save();
-    ctx.fillStyle = "rgba(10, 4, 4, 0.72)";
-    ctx.strokeStyle = "rgba(248, 113, 113, 0.4)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(x0, y0, W, H, 8); else ctx.rect(x0, y0, W, H);
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.rect(x0 + 1, y0, W - 2, H);
-    ctx.clip();
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const first = Math.ceil((head - span - 5) / 5) * 5;
-    for (let a = first; a <= head + span + 5; a += 5) {
-      const x = CX + (a - head) * pxPerDeg;
-      const az = ((a % 360) + 360) % 360;
-      const card = az % 45 === 0;
-      const major = az % 15 === 0;
-      ctx.strokeStyle = "rgba(252, 165, 165, 0.55)";
-      ctx.beginPath();
-      ctx.moveTo(x, y0 + H);
-      ctx.lineTo(x, y0 + H - (card ? 9 : major ? 6 : 3));
-      ctx.stroke();
-      if (card) {
-        ctx.font = `${az % 90 === 0 ? 800 : 700} ${az % 90 === 0 ? 14 : 12}px system-ui, sans-serif`;
-        ctx.fillStyle = az === 0 ? "#f87171" : "#fecaca";
-        ctx.fillText(CARDINALS[az / 45], x, y0 + 11);
-      } else if (major) {
-        ctx.font = "600 10px system-ui, sans-serif";
-        ctx.fillStyle = "rgba(252, 165, 165, 0.75)";
-        ctx.fillText(String(az), x, y0 + 11);
-      }
+  // Victorian brass compass, bottom right. The card turns so the direction you're facing is at the
+  // top under the lubber mark; its fleur-de-lis always points to true north. The card and bezel are
+  // drawn once into small offscreen canvases (per size and colour scheme) and only rotated per frame.
+  let compassCache = null;
+  function compassPalette(red) {
+    return red ? {
+      face0: "#2a0c0b", face1: "#160505", ink: "#b45353", inkSoft: "rgba(180, 83, 83, 0.7)", north: "#f87171",
+      cardD: "#3b0f0e", cardL: "#7f2a24", interD: "#4c1513", interL: "#8f3a2e", minorD: "#330d0c", minorL: "#5e1d19",
+      edge: "#120404", brass: ["#2b0a09", "#6b1f1a", "#3a0d0c", "#1a0505"], boss0: "#8f3a2e", boss1: "#2b0a09", glint: 0.05
+    } : {
+      face0: "#f6ecd2", face1: "#d8c497", ink: "#2b2117", inkSoft: "rgba(43, 33, 23, 0.65)", north: "#9b1c1c",
+      cardD: "#231b13", cardL: "#efe3c2", interD: "#7a5a22", interL: "#e3c77f", minorD: "#5b4a35", minorL: "#d2bf98",
+      edge: "#3b2d1c", brass: ["#5c4318", "#f1d688", "#a37b2f", "#4a3410"], boss0: "#f5dd95", boss1: "#7a5a22", glint: 0.18
+    };
+  }
+  function buildCompass(R, red) {
+    const P = compassPalette(red);
+    const size = Math.ceil((R * 2 + 6) * dpr);
+    const mk = () => { const c = document.createElement("canvas"); c.width = c.height = size; const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.translate(R + 3, R + 3); return [c, g]; };
+    const Rc = R * 0.8; // card radius, inside the brass bezel
+
+    // Bezel: brass ring with bevelled edges.
+    const [bez, b] = mk();
+    const lg = b.createLinearGradient(-R, -R, R, R);
+    lg.addColorStop(0, P.brass[1]); lg.addColorStop(0.35, P.brass[2]); lg.addColorStop(0.6, P.brass[1]); lg.addColorStop(1, P.brass[0]);
+    b.shadowColor = "rgba(0,0,0,0.6)"; b.shadowBlur = 6; b.shadowOffsetY = 2;
+    b.beginPath(); b.arc(0, 0, R, 0, Math.PI * 2); b.fillStyle = lg; b.fill();
+    b.shadowColor = "transparent";
+    b.lineWidth = 1.2; b.strokeStyle = P.brass[3]; b.stroke();
+    b.beginPath(); b.arc(0, 0, R - 3, 0, Math.PI * 2); b.strokeStyle = "rgba(255,240,200,0.35)"; b.lineWidth = 1; b.stroke();
+    const ig = b.createLinearGradient(R, R, -R, -R);
+    ig.addColorStop(0, P.brass[1]); ig.addColorStop(1, P.brass[0]);
+    b.beginPath(); b.arc(0, 0, Rc + 2.5, 0, Math.PI * 2); b.lineWidth = 3; b.strokeStyle = ig; b.stroke();
+    // little screw heads round the bezel
+    for (let i = 0; i < 4; i++) {
+      const a = (i * 90 + 45) * DEG, x = Math.cos(a) * (R * 0.9), y = Math.sin(a) * (R * 0.9);
+      b.beginPath(); b.arc(x, y, 1.8, 0, Math.PI * 2); b.fillStyle = P.brass[3]; b.fill();
+      b.beginPath(); b.moveTo(x - 1.3, y - 1.3); b.lineTo(x + 1.3, y + 1.3); b.strokeStyle = P.brass[1]; b.lineWidth = 0.6; b.stroke();
     }
+
+    // Card: parchment face, degree ring, letters, rose, fleur-de-lis.
+    const [card, g] = mk();
+    const fg = g.createRadialGradient(-Rc * 0.25, -Rc * 0.3, Rc * 0.1, 0, 0, Rc);
+    fg.addColorStop(0, P.face0); fg.addColorStop(1, P.face1);
+    g.beginPath(); g.arc(0, 0, Rc, 0, Math.PI * 2); g.fillStyle = fg; g.fill();
+    g.strokeStyle = P.ink; g.lineWidth = 0.8;
+    for (const f of [0.97, 0.84, 0.62]) { g.beginPath(); g.arc(0, 0, Rc * f, 0, Math.PI * 2); g.stroke(); }
+    for (let d = 0; d < 360; d += 5) {
+      const a = d * DEG, len = d % 30 === 0 ? 0.11 : d % 10 === 0 ? 0.08 : 0.05;
+      g.beginPath();
+      g.moveTo(Math.sin(a) * Rc * 0.97, -Math.cos(a) * Rc * 0.97);
+      g.lineTo(Math.sin(a) * Rc * (0.97 - len), -Math.cos(a) * Rc * (0.97 - len));
+      g.lineWidth = d % 30 === 0 ? 1 : 0.6; g.strokeStyle = P.ink; g.stroke();
+    }
+    // Rose points: each a kite split into a dark and a light half.
+    const point = (deg, len, w, dark, light) => {
+      g.save(); g.rotate(deg * DEG);
+      g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len); g.lineTo(-w, -w); g.closePath(); g.fillStyle = dark; g.fill();
+      g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len); g.lineTo(w, -w); g.closePath(); g.fillStyle = light; g.fill();
+      g.beginPath(); g.moveTo(-w, -w); g.lineTo(0, -len); g.lineTo(w, -w); g.lineWidth = 0.6; g.strokeStyle = P.edge; g.stroke();
+      g.restore();
+    };
+    for (let i = 0; i < 16; i++) if (i % 2) point(i * 22.5, Rc * 0.4, Rc * 0.05, P.minorD, P.minorL);
+    for (let i = 0; i < 4; i++) point(45 + i * 90, Rc * 0.5, Rc * 0.085, P.interD, P.interL);
+    for (let i = 0; i < 4; i++) point(i * 90, Rc * 0.62, Rc * 0.12, P.cardD, P.cardL);
+    g.beginPath(); g.arc(0, 0, Rc * 0.2, 0, Math.PI * 2); g.lineWidth = 0.7; g.strokeStyle = P.inkSoft; g.stroke();
+    // Letters E, S, W in the ring; north gets a fleur-de-lis.
+    g.fillStyle = P.ink; g.textAlign = "center"; g.textBaseline = "middle";
+    g.font = `700 ${Math.round(Rc * 0.19)}px Georgia, "Times New Roman", serif`;
+    for (const [lbl, deg] of [["E", 90], ["S", 180], ["W", 270]]) {
+      g.save(); g.rotate(deg * DEG); g.fillText(lbl, 0, -Rc * 0.73); g.restore();
+    }
+    g.save(); g.translate(0, -Rc * 0.73); g.scale(Rc / 60, Rc / 60); g.fillStyle = P.north;
+    g.beginPath(); // centre petal
+    g.moveTo(0, -11); g.bezierCurveTo(5, -6, 5, -1, 1.6, 3); g.lineTo(-1.6, 3); g.bezierCurveTo(-5, -1, -5, -6, 0, -11); g.fill();
+    for (const s of [-1, 1]) { // side curls
+      g.beginPath();
+      g.moveTo(s * 1.5, 2.5); g.bezierCurveTo(s * 4, -4, s * 11, -5, s * 9.5, 1); g.bezierCurveTo(s * 9, 3.5, s * 6, 3, s * 6.5, 1);
+      g.bezierCurveTo(s * 7, -1, s * 4, 0, s * 2.5, 4.5); g.closePath(); g.fill();
+    }
+    g.fillRect(-5, 3.2, 10, 2.2); // band
+    g.beginPath(); g.moveTo(-1.6, 5.4); g.lineTo(1.6, 5.4); g.lineTo(0, 9); g.closePath(); g.fill();
+    g.restore();
+    // Brass boss at the pivot.
+    const bg = g.createRadialGradient(-1, -1, 0.5, 0, 0, Rc * 0.08);
+    bg.addColorStop(0, P.boss0); bg.addColorStop(1, P.boss1);
+    g.beginPath(); g.arc(0, 0, Rc * 0.08, 0, Math.PI * 2); g.fillStyle = bg; g.fill();
+    g.lineWidth = 0.6; g.strokeStyle = P.edge; g.stroke();
+
+    return { key: `${R}|${red}|${dpr}`, bez, card, size, R, Rc, P };
+  }
+
+  function drawCompass() {
+    const R = Math.round(Math.max(44, Math.min(70, Math.min(cssW, cssH) * 0.11)));
+    if (cssW < R * 5) return;
+    if (!compassCache || compassCache.key !== `${R}|${prefs.red}|${dpr}`) compassCache = buildCompass(R, prefs.red);
+    const C = compassCache, P = C.P;
+    const cx = cssW - R - 14, cy = cssH - R - 14;
+    const head = azAltFromEnu(cam.f).az;
+    const half = C.size / dpr / 2;
+    ctx.save();
+    ctx.drawImage(C.bez, cx - half, cy - half, C.size / dpr, C.size / dpr);
+    ctx.translate(cx, cy);
+    ctx.rotate(-head * DEG);
+    ctx.drawImage(C.card, -half, -half, C.size / dpr, C.size / dpr);
     ctx.restore();
-    // Centre pointer
-    ctx.fillStyle = "#f87171";
+    // Lubber mark: the direction you're facing.
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = P.north;
+    ctx.strokeStyle = P.edge;
+    ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.moveTo(CX - 6, y0 - 1);
-    ctx.lineTo(CX + 6, y0 - 1);
-    ctx.lineTo(CX, y0 + 7);
-    ctx.closePath();
-    ctx.fill();
+    ctx.moveTo(-5, -R + 1); ctx.lineTo(5, -R + 1); ctx.lineTo(0, -C.Rc + 3); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // Glass: a soft highlight across the top left.
+    ctx.globalAlpha = P.glint;
+    const gl = ctx.createLinearGradient(-C.Rc, -C.Rc, 0, 0);
+    gl.addColorStop(0, "#ffffff"); gl.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.beginPath(); ctx.arc(0, 0, C.Rc - 1, Math.PI * 1.05, Math.PI * 1.75); ctx.arc(0, 0, C.Rc * 0.55, Math.PI * 1.75, Math.PI * 1.05, true); ctx.closePath();
+    ctx.fillStyle = gl; ctx.fill();
+    ctx.restore();
   }
 
   function drawReticle() {
@@ -1470,7 +1538,7 @@
     drawAircraft();
     drawSelectionRing();
     drawReticle();
-    drawCompassStrip();
+    drawCompass();
     updateReadout();
     updatePassBanner(now);
     if (selected) refreshInfo();

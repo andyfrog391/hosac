@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const STELLARIUM_EMBED_URL = "https://stellarium-web.org/";
+  const STELLARIUM_EMBED_URL = "https://stellarium.com/sky/"; // stellarium-web.org now redirects here
   const AZMTH_FULL_URL = "https://azmth.space/";
   const AZMTH_EMBED_URL = "https://azmth.space/embed";
   const AZMTH_GROUPS = ["starlink", "gps", "weather", "science", "comms", "station"];
@@ -296,11 +296,23 @@
       ? `<button type="button" id="btn-toggle-astro-expand" class="pill-btn">${stageExpanded ? "↙ Normal Size" : "⛶ Expand"}</button>`
       : "";
 
-    const externalUrl = activeAstroMode === "globe" ? getAzmthTargetUrl() : STELLARIUM_EMBED_URL;
+    const externalUrl = activeAstroMode === "globe" ? getAzmthTargetUrl() : buildStellariumUrl();
     const externalLabel = activeAstroMode === "globe" ? "Open azmth ↗" : "Open Stellarium ↗";
     const openExternalBtn = `<a href="${esc(externalUrl)}" target="_blank" rel="noopener noreferrer" class="pill-btn" style="text-decoration:none;display:inline-flex;align-items:center;">${esc(externalLabel)}</a>`;
 
-    quickWrap.innerHTML = satBtn + satTabBtns + copyCoordBtn + expandBtn + openExternalBtn;
+    const nowBtn = activeAstroMode === "sky"
+      ? `<button type="button" id="btn-astro-sky-now" class="pill-btn" title="Re-sync the sky chart to the current time and your location">⟳ Now</button>`
+      : "";
+
+    quickWrap.innerHTML = satBtn + satTabBtns + nowBtn + copyCoordBtn + expandBtn + openExternalBtn;
+
+    const skyNowBtn = quickWrap.querySelector("#btn-astro-sky-now");
+    if (skyNowBtn) {
+      skyNowBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        renderStellariumStage(true);
+      });
+    }
 
     quickWrap.querySelectorAll("[data-astro-mode]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -348,8 +360,10 @@
     }
 
     const info = getAuroraVisibility(new Date());
-    if (activeAstroMode === "sky") setText("astro-sky-readout", "Stellarium");
-    else if (activeAstroMode === "aurora") setText("astro-sky-readout", info.label);
+    if (activeAstroMode === "sky") {
+      setText("astro-sky-readout", "Stellarium");
+      updateSkySyncBadge();
+    } else if (activeAstroMode === "aurora") setText("astro-sky-readout", info.label);
     else if (satTab === "filter") setText("astro-sky-readout", `azmth · ${getActiveGroupName()}`);
     else setText("astro-sky-readout", "azmth · Overhead");
   }
@@ -382,23 +396,99 @@
     }
   }
 
-  function renderStellariumStage() {
+  // ---- Stellarium clock sync -------------------------------------------------------------
+  // Stellarium Web runs its clock in real time, but only from the moment it was started, and
+  // with no date in its URL it starts at "the next time it's properly dark" instead of now.
+  // HOSAC used to load it at start-up (often in daytime), so by night the chart could be hours
+  // ahead of the real sky. Now it is loaded only while the Sky Chart is on screen, always with
+  // the current time and location, and reloaded after the screen has been asleep.
+  const STELLARIUM_WAKE_RESYNC_MS = 5 * 60 * 1000; // hidden longer than this → reload on return
+  let stellariumLocKey = "";
+  let stellariumLoadedAt = 0;
+  let pageHiddenSince = 0;
+
+  function buildStellariumUrl() {
+    const { lat, lon } = getDeviceCoords();
+    const params = [
+      `date=${encodeURIComponent(new Date().toISOString())}`,
+      `lat=${lat.toFixed(4)}`,
+      `lng=${lon.toFixed(4)}`,
+      "elev=0",
+      "az=180", // face south, where the planets and Moon cross the UK sky
+      "alt=25"
+    ];
+    return `${STELLARIUM_EMBED_URL}?${params.join("&")}`;
+  }
+
+  function stellariumLocationKey() {
+    const { lat, lon } = getDeviceCoords();
+    return `${lat.toFixed(2)},${lon.toFixed(2)}`; // ~1 km: ignore GPS jitter
+  }
+
+  function isNightSkyActive() {
+    return Boolean(document.body && document.body.classList.contains("night-mode"));
+  }
+
+  function unloadStellarium() {
+    const host = document.getElementById("astro-stellarium-host");
+    const frame = host && host.querySelector("#stellarium-iframe");
+    if (frame) frame.remove();
+    stellariumLocKey = "";
+    stellariumLoadedAt = 0;
+  }
+
+  function renderStellariumStage(forceFresh = false) {
     const host = document.getElementById("astro-stellarium-host");
     if (!host) return;
 
-    if (!host.querySelector("iframe")) {
-      host.innerHTML = `
-        <iframe
-          id="stellarium-iframe"
-          src="${esc(STELLARIUM_EMBED_URL)}"
-          title="Stellarium Sky View"
-          allow="geolocation *; fullscreen"
-          style="width:100%;height:100%;border:0;display:block;background:#020617;"
-        ></iframe>
-      `;
+    // Daytime: don't run Stellarium hidden in the background.
+    if (!isNightSkyActive()) {
+      unloadStellarium();
+      return;
+    }
+
+    const locKey = stellariumLocationKey();
+    let frame = host.querySelector("#stellarium-iframe");
+
+    if (!frame) {
+      frame = document.createElement("iframe");
+      frame.id = "stellarium-iframe";
+      frame.title = "Stellarium Sky View";
+      frame.setAttribute("allow", "geolocation *; fullscreen");
+      frame.style.cssText = "width:100%;height:100%;border:0;display:block;background:#020617;";
+      frame.src = buildStellariumUrl();
+      host.insertBefore(frame, host.firstChild);
+      stellariumLocKey = locKey;
+      stellariumLoadedAt = Date.now();
+    } else if (forceFresh || locKey !== stellariumLocKey) {
+      frame.src = buildStellariumUrl();
+      stellariumLocKey = locKey;
+      stellariumLoadedAt = Date.now();
     }
     ensureSkyCompass(host);
+    updateSkySyncBadge();
   }
+
+  function updateSkySyncBadge() {
+    const badge = document.getElementById("astro-sky-readout");
+    if (!badge || activeAstroMode !== "sky" || !stellariumLoadedAt) return;
+    const t = new Date(stellariumLoadedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    badge.textContent = `● LIVE SKY · synced ${t}`;
+    badge.title = "Sky chart started at the real time and runs in real time from there. Press ⟳ Now to re-sync.";
+  }
+
+  // Tablet asleep (or Fully Kiosk screen off) for a while: re-sync when it wakes.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      pageHiddenSince = Date.now();
+      return;
+    }
+    const wasAway = pageHiddenSince && Date.now() - pageHiddenSince > STELLARIUM_WAKE_RESYNC_MS;
+    pageHiddenSince = 0;
+    if (wasAway && activeAstroMode === "sky" && isNightSkyActive()) {
+      renderStellariumStage(true);
+    }
+  });
 
   // ---- Sky Chart compass -------------------------------------------------------------
   // Stellarium runs in a cross-origin iframe, so the chart itself can't be rotated. This overlay
@@ -716,7 +806,9 @@
       setTimeout(drawAstroView, 60);
     });
 
-    window.addEventListener("hosac:sky-mode-changed", () => {
+    window.addEventListener("hosac:sky-mode-changed", (e) => {
+      // Leaving night mode on any tab: drop Stellarium so tonight's chart starts fresh.
+      if (!(e && e.detail && e.detail.isNight)) unloadStellarium();
       refreshForCurrentGeolocation();
       setTimeout(drawAstroView, 60);
     });

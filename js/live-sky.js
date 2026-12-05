@@ -137,7 +137,7 @@
 
   // Camera basis (ENU): r = screen right, u = screen up, f = forward
   const cam = { r: [1, 0, 0], u: [0, 0, 1], f: [0, 1, 0] };
-  const sensor = { listening: false, got: false, f: null, u: null, timer: null, failed: false, offset: null };
+  const sensor = { listening: false, got: false, f: null, u: null, timer: null, failed: false, offset: null, seen: {}, src: null, yawDeg: 0, aos: null, startAt: 0, changes: 0, firstAt: 0, lastRaw: null };
 
   // ---------- observer / sky computation ----------
   function getObserverCoords() {
@@ -469,44 +469,76 @@
     return Number.isFinite(window.orientation) ? window.orientation : 0;
   }
 
-  // Device orientation → camera. W3C: R = Rz(alpha)·Rx(beta)·Ry(gamma) maps device axes into
-  // the Earth frame (x East, y North, z Up). The back camera looks along −Z of the device.
-  function onOrientation(e) {
-    let alpha = e.alpha;
-    if (Number.isFinite(e.webkitCompassHeading)) {
-      // iOS: alpha isn't north-referenced; webkitCompassHeading is. Derive a fixed offset.
-      const absAlpha = 360 - e.webkitCompassHeading;
-      if (Number.isFinite(alpha)) {
-        if (sensor.offset == null || Math.abs(e.beta) < 60) sensor.offset = absAlpha - alpha;
-        alpha = alpha + sensor.offset;
-      } else {
-        alpha = absAlpha;
-      }
-    } else if (!e.absolute && e.type !== "deviceorientationabsolute") {
-      return; // relative-only readings can't tell where north is
-    }
-    if (!Number.isFinite(alpha) || !Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;
+  // ---------- motion sensors ----------
+  // Readings come from whichever source the browser offers, best first:
+  //   aos  AbsoluteOrientationSensor (Generic Sensor API): Android's own compass + gyro fusion
+  //   abs  'deviceorientationabsolute' events (or 'deviceorientation' flagged absolute)
+  //   ios  iPhone/iPad 'webkitCompassHeading'
+  //   rel  plain 'deviceorientation' (gyro only, no north): followed smoothly, and lined up with
+  //        the sky by dragging sideways once.
+  // W3C: R = Rz(alpha)·Rx(beta)·Ry(gamma) maps device axes into the Earth frame (x East, y North,
+  // z Up). The back camera looks along −Z of the device.
+  const SRC_RANK = { aos: 3, abs: 2, ios: 2, rel: 1 };
+  const REL_WAIT_MS = 1500; // give a compass source this long to speak up before using gyro-only
 
-    // Real sensors always jitter a little. Readings that never change (often all zeros) mean the
-    // tablet has no working compass/gyroscope, so the view would be stuck: spot that and fall back.
-    const raw = `${alpha},${e.beta},${e.gamma}`;
-    const nowMs = Date.now();
-    if (raw !== sensor.lastRaw) {
-      sensor.lastRaw = raw;
-      sensor.changes = (sensor.changes || 0) + 1;
+  function axesFromEuler(alphaDeg, betaDeg, gammaDeg) {
+    const a = alphaDeg * DEG, b = betaDeg * DEG, g = gammaDeg * DEG;
+    const cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+    return [
+      [cA * cG - sA * sB * sG, sA * cG + cA * sB * sG, -cB * sG], // device right
+      [-sA * cB, cA * cB, sB],                                     // device top
+      [cA * sG + sA * sB * cG, sA * sG - cA * sB * cG, cB * cG]    // out of the screen
+    ];
+  }
+  // Quaternion (device → Earth) to the device axes in the Earth frame (columns of its matrix).
+  function axesFromQuat(q) {
+    const [x, y, z, w] = q;
+    return [
+      [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)],
+      [2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)],
+      [2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)]
+    ];
+  }
+  const headingOfAxes = (Z) => azAltFromEnu([-Z[0], -Z[1], -Z[2]]);
+
+  function applyAxes(axes, src, rawKey) {
+    const now = Date.now();
+    sensor.seen[src] = now;
+    // Use the best source heard from in the last 2 s; gyro-only only once nothing better turned up.
+    let best = null;
+    for (const k in sensor.seen) if (now - sensor.seen[k] < 2000 && (!best || SRC_RANK[k] > SRC_RANK[best])) best = k;
+    if (src !== best) return;
+    if (src === "rel" && now - sensor.startAt < REL_WAIT_MS) return;
+    if (sensor.src !== src) {
+      sensor.src = src;
+      sensor.changes = 0;
+      sensor.firstAt = now;
+      sensor.lastRaw = null;
+      if (src === "rel") {
+        setMessage("This browser gives the tablet's movement but not compass north: drag sideways to line the view up with the sky (use the compass dial or a known star).");
+        setTimeout(() => { if (sensor.src === "rel") setMessage(""); }, 12000);
+      }
     }
-    if (!sensor.firstAt) sensor.firstAt = nowMs;
-    if (sensor.changes < 3 && nowMs - sensor.firstAt > STUCK_SENSOR_MS) {
-      sensorUnavailable("This tablet's motion sensor isn't reporting movement (it may not have a compass or gyroscope). Showing the chart: drag to look around, and use the compass to line it up.", 12000);
+
+    // Real sensors always jitter a little. Readings that never change (often all zeros) mean there
+    // is no working sensor behind them, so the view would be stuck: spot that and fall back.
+    if (rawKey !== sensor.lastRaw) {
+      sensor.lastRaw = rawKey;
+      sensor.changes++;
+    }
+    if (sensor.changes < 3 && now - sensor.firstAt > STUCK_SENSOR_MS) {
+      sensorUnavailable("The motion sensor readings aren't changing, so HOSAC can't follow the tablet. Showing the chart (drag to look around). Tap here for a sensor check.", 20000, true);
       return;
     }
     if (sensor.changes < 3) return; // wait until the readings show they are live
 
-    const a = alpha * DEG, b = e.beta * DEG, g = e.gamma * DEG;
-    const cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
-    const X = [cA * cG - sA * sB * sG, sA * cG + cA * sB * sG, -cB * sG]; // device right
-    const Y = [-sA * cB, cA * cB, sB];                                     // device top
-    const Z = [cA * sG + sA * sB * cG, sA * sG - cA * sB * cG, cB * cG];   // out of the screen
+    let [X, Y, Z] = axes;
+    if (src === "rel" && sensor.yawDeg) {
+      // Turn the whole frame about the vertical by the user's alignment.
+      const t = -sensor.yawDeg * DEG, c0 = Math.cos(t), s0 = Math.sin(t);
+      const rot = (v) => [v[0] * c0 - v[1] * s0, v[0] * s0 + v[1] * c0, v[2]];
+      X = rot(X); Y = rot(Y); Z = rot(Z);
+    }
     const th = screenAngle() * DEG;
     const c = Math.cos(th), s = Math.sin(th);
     const f = [-Z[0], -Z[1], -Z[2]];
@@ -519,27 +551,73 @@
 
     if (!sensor.got) {
       sensor.got = true;
-      setMessage("");
+      if (src !== "rel") setMessage("");
     }
     dirty = true;
   }
 
+  function onOrientation(e) {
+    if (!Number.isFinite(e.beta) || !Number.isFinite(e.gamma)) return;
+    let alpha = e.alpha, src;
+    if (Number.isFinite(e.webkitCompassHeading)) {
+      // iOS: alpha isn't north-referenced; webkitCompassHeading is. Derive a fixed offset.
+      const absAlpha = 360 - e.webkitCompassHeading;
+      if (Number.isFinite(alpha)) {
+        if (sensor.offset == null || Math.abs(e.beta) < 60) sensor.offset = absAlpha - alpha;
+        alpha = alpha + sensor.offset;
+      } else {
+        alpha = absAlpha;
+      }
+      src = "ios";
+    } else if (e.absolute || e.type === "deviceorientationabsolute") {
+      src = "abs";
+    } else {
+      src = "rel";
+    }
+    if (!Number.isFinite(alpha)) return;
+    applyAxes(axesFromEuler(alpha, e.beta, e.gamma), src, `${alpha},${e.beta},${e.gamma}`);
+  }
+
+  function startOrientationSensor() {
+    if (typeof window.AbsoluteOrientationSensor !== "function") return;
+    try {
+      const s = new window.AbsoluteOrientationSensor({ frequency: 30, referenceFrame: "device" });
+      s.addEventListener("reading", () => {
+        const q = s.quaternion;
+        if (q && q.length === 4) applyAxes(axesFromQuat(q), "aos", q.map((v) => v.toFixed(5)).join(","));
+      });
+      s.addEventListener("error", () => { try { s.stop(); } catch (_) {} if (sensor.aos === s) sensor.aos = null; });
+      s.start();
+      sensor.aos = s;
+    } catch (_) {
+      sensor.aos = null;
+    }
+  }
+
   function startSensors() {
     if (sensor.listening || sensor.failed) return;
-    if (!window.isSecureContext || typeof window.DeviceOrientationEvent === "undefined") {
+    const hasEvents = typeof window.DeviceOrientationEvent !== "undefined";
+    const hasSensor = typeof window.AbsoluteOrientationSensor === "function";
+    if (!window.isSecureContext || (!hasEvents && !hasSensor)) {
       sensorUnavailable("Motion sensors need HOSAC opened over https://");
       return;
     }
     // Listen straight away: Android browsers send readings without asking. iPhone/iPad Safari (and
     // some newer browsers) only do so after a tap to allow it, so that is offered if nothing arrives.
-    const needsPermission = typeof window.DeviceOrientationEvent.requestPermission === "function";
+    const needsPermission = hasEvents && typeof window.DeviceOrientationEvent.requestPermission === "function";
     sensor.listening = true;
     sensor.lastRaw = null;
     sensor.changes = 0;
     sensor.firstAt = 0;
-    const evt = "ondeviceorientationabsolute" in window ? "deviceorientationabsolute" : "deviceorientation";
-    window.addEventListener(evt, onOrientation);
-    const giveUp = (text) => { if (!sensor.got) sensorUnavailable(text); };
+    sensor.startAt = Date.now();
+    sensor.seen = {};
+    sensor.src = null;
+    if (hasEvents) {
+      window.addEventListener("deviceorientationabsolute", onOrientation);
+      window.addEventListener("deviceorientation", onOrientation);
+    }
+    startOrientationSensor();
+    const giveUp = (text) => { if (!sensor.got) sensorUnavailable(text, 20000, true); };
     clearTimeout(sensor.timer);
     sensor.timer = setTimeout(() => {
       if (sensor.got) return;
@@ -550,35 +628,108 @@
           window.DeviceOrientationEvent.requestPermission().then((r) => {
             if (r !== "granted") return sensorUnavailable("Motion sensor permission was refused");
             setMessage("");
-            sensor.timer = setTimeout(() => giveUp("No motion sensor readings on this device. Drag to look around."), SENSOR_TIMEOUT_MS);
+            sensor.timer = setTimeout(() => giveUp("No motion sensor readings reached HOSAC. Showing the chart. Tap here for a sensor check."), SENSOR_TIMEOUT_MS);
           }).catch(() => sensorUnavailable("Motion sensor permission was refused"));
         });
         // Don't sit waiting for a tap forever.
-        sensor.timer = setTimeout(() => giveUp("No motion sensor readings. Showing the chart: drag to look around."), 15000);
+        sensor.timer = setTimeout(() => giveUp("No motion sensor readings reached HOSAC. Showing the chart. Tap here for a sensor check."), 15000);
         return;
       }
-      giveUp("No motion sensors on this device. Drag to look around.");
+      giveUp("No motion sensor readings reached HOSAC. Showing the chart (drag to look around). Tap here for a sensor check.");
     }, SENSOR_TIMEOUT_MS);
   }
 
   function stopSensors() {
     window.removeEventListener("deviceorientationabsolute", onOrientation);
     window.removeEventListener("deviceorientation", onOrientation);
+    if (sensor.aos) { try { sensor.aos.stop(); } catch (_) {} sensor.aos = null; }
     sensor.listening = false;
     clearTimeout(sensor.timer);
   }
 
-  function sensorUnavailable(text, showMs) {
+  function sensorUnavailable(text, showMs, offerCheck) {
     stopSensors();
     sensor.failed = true;
     sensor.got = false;
+    sensor.src = null;
     sensor.f = sensor.u = null;
     prefs.mode = "chart";
     savePrefs();
     syncHud();
-    setMessage(text);
+    setMessage(text, offerCheck ? () => { setMessage(""); runSensorCheck(); } : undefined);
     setTimeout(() => setMessage(""), showMs || 6000);
     dirty = true;
+  }
+
+  // Sensor check: listens to every kind of motion reading for 10 s and shows what arrived, so a
+  // tablet that won't follow the sky can be diagnosed on the spot. Doesn't touch the live view.
+  function runSensorCheck() {
+    if (!infoEl) return;
+    selected = null;
+    const r = {
+      absEv: { n: 0, h: null }, ori: { n: 0, nAbs: 0, h: null }, motion: { n: 0 },
+      aos: { state: typeof window.AbsoluteOrientationSensor === "function" ? "starting" : "not offered by this browser", n: 0, h: null },
+      perms: {}
+    };
+    const fmtH = (axes) => { const d = headingOfAxes(axes[2]); return `facing ${Math.round(d.az)}° ${cardinal16(d.az)}, ${Math.round(d.alt)}° up`; };
+    const onAbs = (e) => { r.absEv.n++; if (Number.isFinite(e.alpha)) r.absEv.h = fmtH(axesFromEuler(e.alpha, e.beta, e.gamma)); };
+    const onOri = (e) => { r.ori.n++; if (e.absolute) r.ori.nAbs++; if (Number.isFinite(e.alpha)) r.ori.h = `alpha ${Math.round(e.alpha)}°, beta ${Math.round(e.beta)}°, gamma ${Math.round(e.gamma)}°`; };
+    const onMotion = () => { r.motion.n++; };
+    window.addEventListener("deviceorientationabsolute", onAbs);
+    window.addEventListener("deviceorientation", onOri);
+    window.addEventListener("devicemotion", onMotion);
+    let aos = null;
+    if (typeof window.AbsoluteOrientationSensor === "function") {
+      try {
+        aos = new window.AbsoluteOrientationSensor({ frequency: 10, referenceFrame: "device" });
+        aos.addEventListener("reading", () => { r.aos.n++; r.aos.state = "working"; if (aos.quaternion) r.aos.h = fmtH(axesFromQuat(aos.quaternion)); });
+        aos.addEventListener("error", (ev) => { r.aos.state = `error: ${(ev.error && (ev.error.name + " " + ev.error.message)) || "unknown"}`; });
+        aos.start();
+      } catch (err) {
+        r.aos.state = `couldn't start: ${err && err.name}`;
+      }
+    }
+    if (navigator.permissions && navigator.permissions.query) {
+      ["accelerometer", "gyroscope", "magnetometer"].forEach((name) => {
+        navigator.permissions.query({ name }).then((p) => { r.perms[name] = p.state; }).catch(() => { r.perms[name] = "n/a"; });
+      });
+    }
+    const started = Date.now();
+    const DURATION = 10000;
+    const yes = (b) => (b ? "✅" : "❌");
+    const ua = navigator.userAgent;
+    const chromeV = (/Chrome\/(\d+)/.exec(ua) || [])[1];
+    const render = () => {
+      const left = Math.max(0, Math.ceil((DURATION - (Date.now() - started)) / 1000));
+      const verdict = r.aos.n > 0 || r.absEv.n > 0 || r.ori.nAbs > 0
+        ? "✅ Compass readings are getting through: Point at sky should work."
+        : r.ori.n > 0
+          ? "⚠ Only tilt/turn readings (no compass north). Point at sky works, lined up by dragging sideways."
+          : "❌ No orientation readings at all reached the page.";
+      infoEl.innerHTML = `
+        <button type="button" data-ls-close style="position:absolute;top:4px;right:6px;background:none;border:0;color:#f87171;font-size:13px;cursor:pointer;" aria-label="Close">✕</button>
+        <div style="font-weight:800;font-size:13px;margin-bottom:4px;">🧭 Motion sensor check</div>
+        <div style="color:#fca5a5;margin-bottom:6px;">${left ? `Move the tablet around… ${left}s` : "Done. Screenshot this if anything's ❌."}</div>
+        <div>${yes(r.aos.n)} Orientation sensor (compass+gyro): ${r.aos.state}${r.aos.n ? ` · ${r.aos.n} readings · ${r.aos.h}` : ""}</div>
+        <div>${yes(r.absEv.n)} Compass orientation events: ${r.absEv.n} readings${r.absEv.h ? ` · ${r.absEv.h}` : ""}</div>
+        <div>${yes(r.ori.n)} Orientation events: ${r.ori.n} readings (${r.ori.nAbs} with north)${r.ori.h ? ` · ${r.ori.h}` : ""}</div>
+        <div>${yes(r.motion.n)} Motion (accelerometer): ${r.motion.n} readings</div>
+        <div>Permissions: ${Object.keys(r.perms).length ? Object.entries(r.perms).map(([k, v]) => `${k} ${v}`).join(", ") : "n/a"}</div>
+        <div>Secure page: ${yes(window.isSecureContext)} · Fully Kiosk: ${window.fully ? "yes" : "no"} · ${/; wv\)/.test(ua) ? "Android WebView" : "browser"}${chromeV ? ` (Chrome ${chromeV})` : ""}</div>
+        <div style="margin-top:6px;font-weight:700;">${verdict}</div>`;
+      infoEl.style.display = "block";
+      const close = infoEl.querySelector("[data-ls-close]");
+      if (close) close.onclick = (e) => { e.stopPropagation(); finish(); clearSelection(); };
+    };
+    const timer = setInterval(() => { render(); if (Date.now() - started >= DURATION) finish(); }, 500);
+    function finish() {
+      clearInterval(timer);
+      window.removeEventListener("deviceorientationabsolute", onAbs);
+      window.removeEventListener("deviceorientation", onOri);
+      window.removeEventListener("devicemotion", onMotion);
+      if (aos) { try { aos.stop(); } catch (_) {} aos = null; }
+    }
+    render();
   }
 
   function updateCamera() {
@@ -1581,6 +1732,7 @@
         <button type="button" data-ls="aircraft" style="${BTN}pointer-events:auto;">✈ Aircraft</button>
         <button type="button" data-ls="sats" style="${BTN}pointer-events:auto;" title="ISS and the brightest satellites, with pass times">🛰 Satellites</button>
         <button type="button" data-ls="red" style="${BTN}pointer-events:auto;">🔴 Red light</button>
+        <button type="button" data-ls="sensorcheck" style="${BTN}pointer-events:auto;" title="Check which motion sensor readings this tablet sends (for Point at sky)">🧭 Check</button>
       </div>
       <div id="livesky-msg" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;top:46px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,4,4,0.9);border:1px solid #b91c1c;color:#fecaca;font-size:12px;font-weight:600;cursor:default;max-width:90%;text-align:center;"></div>
       <div id="livesky-readout" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;position:absolute;left:10px;bottom:10px;padding:5px 9px;border-radius:8px;background:rgba(10,4,4,0.75);color:#fca5a5;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none;"></div>
@@ -1637,6 +1789,8 @@
       prefs.vis = action;
     } else if (action === "zoomin" || action === "zoomout") {
       zoomBy(action === "zoomin" ? 1 / 1.25 : 1.25);
+    } else if (action === "sensorcheck") {
+      runSensorCheck();
     } else if (action === "lines" || action === "labels" || action === "aircraft" || action === "sats" || action === "red") {
       prefs[action] = !prefs[action];
     }
@@ -2025,6 +2179,13 @@
         dirty = true;
         return;
       }
+      if (pts.size === 1 && prefs.mode === "point" && sensor.got && sensor.src === "rel") {
+        // Gyro-only: dragging sideways turns the view to line it up with the real sky.
+        const degPerPx = currentFov() / Math.max(cssW, cssH);
+        sensor.yawDeg = (((sensor.yawDeg - (cur.x - prev.x) * degPerPx) % 360) + 360) % 360;
+        dirty = true;
+        return;
+      }
       if (pts.size === 1 && (prefs.mode === "chart" || !sensor.got)) { // point mode can be dragged until the sensors take over
         const degPerPx = currentFov() / Math.max(cssW, cssH);
         prefs.chartAz = (((prefs.chartAz - (cur.x - prev.x) * degPerPx) % 360) + 360) % 360;
@@ -2109,6 +2270,7 @@
     satStatus: () => ({ loaded: sats.length, aboveHorizon: satList.filter((s) => s.st.el > 0).length, sunlit: satList.filter((s) => s.st.el > 0 && s.st.lit).length, visible: satList.filter((s) => s.st.el > 0 && s.st.lit).map((s) => `${satLabel(s.sat)} el${Math.round(s.st.el)} mag${s.mag == null ? "?" : s.mag.toFixed(1)} ${Math.round(s.st.range)}km`), sunAlt: sky.sunAlt, dataAgeH: tleLoadedAt ? (Date.now() - tleLoadedAt) / 3600e3 : null }),
     refresh: () => { sky.at = 0; dirty = true; },
     // Open the details card for an object, e.g. select("body", "Saturn"), select("con", "Ori").
+    sensorCheck: () => runSensorCheck(),
     select: (kind, key) => { selected = { kind, key }; dirty = true; refreshInfo(); }
   };
   window.HOSACLiveSky = api;

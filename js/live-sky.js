@@ -96,6 +96,12 @@
   const consByAbbr = {};
   consEqj.forEach((c) => { consByAbbr[c.abbr] = c; });
   // dsos (Messier): [ra, dec, mag, "M31", common name, type, NGC, size]
+  // Milky Way outline rings: { lvl 1..5, pts: [eqj unit vectors] }
+  const mwRings = (DATA.mw || []).map(([lvl, pts]) => {
+    const out = [];
+    for (let i = 0; i < pts.length; i += 2) out.push(eqj(pts[i], pts[i + 1]));
+    return { lvl, pts: out };
+  });
   const dsoList = (DATA.dsos || []).map((d) => ({ eq: eqj(d[0], d[1]), ra: d[0], dec: d[1], mag: d[2], id: d[3], name: d[4], type: d[5], ngc: d[6], size: d[7] }));
   const DSO_TYPES = {
     s: "Spiral galaxy", e: "Elliptical galaxy", i: "Irregular galaxy", gc: "Globular star cluster",
@@ -123,7 +129,7 @@
   let running = false, rafId = null, lastFrame = 0, dirty = true;
   let resizeObs = null;
 
-  const sky = { at: 0, starEnu: new Float64Array(starCount * 3), lineEnu: [], consEnu: [], dsoEnu: [], bodies: [], sunAlt: -90, observer: null, lat: 0, lon: 0, m: null };
+  const sky = { at: 0, starEnu: new Float64Array(starCount * 3), lineEnu: [], consEnu: [], dsoEnu: [], mwEnu: [], bodies: [], sunAlt: -90, observer: null, lat: 0, lon: 0, m: null };
   let aircraftAt = 0, aircraftList = [];
   let hitTargets = [];
   let selected = null; // { kind, key }
@@ -168,6 +174,7 @@
     sky.lineEnu = lineEqj.map((l) => ({ con: l.con, pts: l.pts.map(toEnu) }));
     sky.consEnu = consEqj.map((c) => Object.assign({}, c, { v: toEnu(c.v) }));
     sky.dsoEnu = dsoList.map((d) => Object.assign({}, d, { v: toEnu(d.eq) }));
+    sky.mwEnu = mwRings.map((r) => ({ lvl: r.lvl, pts: r.pts.map(toEnu) }));
 
     sky.bodies = BODIES.map((b) => {
       try {
@@ -574,6 +581,7 @@
   }
 
   // ---------- drawing ----------
+  const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
   function skyColour() {
     const s = sky.sunAlt;
     if (prefs.red) return s > -6 ? "#0a0505" : "#020101"; // stay near-black for night vision
@@ -584,7 +592,158 @@
     return "#02050d";
   }
 
-  // Ground = screen half-plane where the view ray points below the horizon.
+  // How much the sky is lit: 0 = dark night, 1 = full daylight (from the Sun's altitude).
+  function twilightLevel() {
+    return clamp01((sky.sunAlt + 18) / 18) ** 2.2;
+  }
+  function moonLight() {
+    const m = sky.bodies.find((b) => b.id === "Moon");
+    if (!m || m.alt <= 0) return 0;
+    return (Number.isFinite(m.phase) ? m.phase : 0.5) ** 1.5 * Math.sqrt(Math.sin(m.alt * DEG));
+  }
+
+  // Realistic sky: shaded per direction at low resolution, then smoothly scaled up.
+  // Dark zenith, glow toward the horizon (haze + light pollution), twilight glow toward
+  // the Sun, and moonlight brightening the whole sky with a halo round the Moon.
+  let bgCan = null, bgCtx = null, bgImg = null;
+  function drawSkyBackground() {
+    const bw = 96, bh = Math.max(8, Math.round((bw * cssH) / Math.max(1, cssW)));
+    if (!bgCan || bgCan.width !== bw || bgCan.height !== bh) {
+      bgCan = document.createElement("canvas");
+      bgCan.width = bw;
+      bgCan.height = bh;
+      bgCtx = bgCan.getContext("2d");
+      bgImg = bgCtx.createImageData(bw, bh);
+    }
+    const sun = sky.bodies.find((b) => b.id === "Sun");
+    const moon = sky.bodies.find((b) => b.id === "Moon");
+    const S = sky.sunAlt;
+    const day = twilightLevel();
+    const glowAmt = clamp01((S + 13) / 13) * (S < 8 ? 1 : clamp01(1 - (S - 8) / 20));
+    const mAmt = moonLight();
+    const data = bgImg.data;
+    const sx = cssW / bw, sy = cssH / bh;
+    for (let j = 0; j < bh; j++) {
+      for (let i = 0; i < bw; i++) {
+        const v = unprojectDir((i + 0.5) * sx, (j + 0.5) * sy);
+        const h = Math.max(0, v[2]);                      // sin(altitude)
+        const hor = Math.exp(-h * 6);                      // 1 at the horizon, ~0.2 at 15°
+        // Night: near-black zenith, faint grey-brown glow low down (haze + town lights).
+        let r = 2 + 11 * hor, g = 4 + 13 * hor, b = 12 + 21 * hor;
+        // Day / twilight blue, paler toward the horizon.
+        if (day > 0) {
+          r += day * (55 + 115 * hor);
+          g += day * (105 + 90 * hor);
+          b += day * (185 + 40 * hor);
+        }
+        // Orange glow on the Sun's side of the sky around sunset / sunrise.
+        if (sun && glowAmt > 0) {
+          const c = dot(v, sun.v);
+          const near = Math.exp((c - 1) * 2.2) * Math.exp(-h * 4);
+          r += glowAmt * near * 150;
+          g += glowAmt * near * 70;
+          b += glowAmt * near * 25;
+        }
+        // Moonlight: a blue-grey wash over the whole sky plus a halo round the Moon.
+        if (mAmt > 0 && moon) {
+          const halo = Math.exp((dot(v, moon.v) - 1) * 25);
+          r += mAmt * (14 + 45 * halo);
+          g += mAmt * (20 + 48 * halo);
+          b += mAmt * (36 + 55 * halo);
+        }
+        const k = (j * bw + i) * 4;
+        data[k] = r > 255 ? 255 : r;
+        data[k + 1] = g > 255 ? 255 : g;
+        data[k + 2] = b > 255 ? 255 : b;
+        data[k + 3] = 255;
+      }
+    }
+    bgCtx.putImageData(bgImg, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bgCan, 0, 0, cssW, cssH);
+  }
+
+  // Milky Way: the five outline levels stacked as faint fills, drawn small then blurred and
+  // scaled up so the edges are soft. Fades out in twilight and moonlight, as it does for real.
+  let mwCan = null, mwCtx = null, mwBlur = null, mwBlurCtx = null;
+  function drawMilkyWay() {
+    if (!sky.mwEnu.length) return;
+    const vis = clamp01((-sky.sunAlt - 11) / 6) * (1 - 0.85 * clamp01(moonLight() * 1.4));
+    if (vis <= 0.02) return;
+    const scale = 0.2;
+    const w = Math.max(8, Math.round(cssW * scale)), h = Math.max(8, Math.round(cssH * scale));
+    if (!mwCan || mwCan.width !== w || mwCan.height !== h) {
+      mwCan = document.createElement("canvas"); mwCan.width = w; mwCan.height = h; mwCtx = mwCan.getContext("2d");
+      mwBlur = document.createElement("canvas"); mwBlur.width = w; mwBlur.height = h; mwBlurCtx = mwBlur.getContext("2d");
+    }
+    mwCtx.setTransform(1, 0, 0, 1, 0, 0);
+    mwCtx.clearRect(0, 0, w, h);
+    mwCtx.setTransform(scale, 0, 0, scale, 0, 0);
+    const NEAR = 0.05;
+    for (let lvl = 1; lvl <= 5; lvl++) {
+      mwCtx.beginPath();
+      for (const ring of sky.mwEnu) {
+        if (ring.lvl !== lvl) continue;
+        // Clip the ring against the plane just in front of the viewer, then project.
+        const pts = ring.pts;
+        const n = pts.length;
+        let started = false, prev = pts[n - 1];
+        let pz = dot(prev, cam.f);
+        const emit = (v, z) => {
+          const x = CX + (K * dot(v, cam.r)) / z, y = CY - (K * dot(v, cam.u)) / z;
+          if (!started) { mwCtx.moveTo(x, y); started = true; } else mwCtx.lineTo(x, y);
+        };
+        for (let i = 0; i < n; i++) {
+          const cur = pts[i];
+          const cz = dot(cur, cam.f);
+          if ((cz >= NEAR) !== (pz >= NEAR)) {
+            const t = (NEAR - pz) / (cz - pz);
+            emit([prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t, prev[2] + (cur[2] - prev[2]) * t], NEAR);
+          }
+          if (cz >= NEAR) emit(cur, cz);
+          prev = cur;
+          pz = cz;
+        }
+        if (started) mwCtx.closePath();
+      }
+      mwCtx.fillStyle = `rgba(200, 210, 240, ${0.06 + lvl * 0.017})`;
+      mwCtx.fill("evenodd");
+    }
+    mwBlurCtx.clearRect(0, 0, w, h);
+    mwBlurCtx.filter = "blur(3.5px)";
+    mwBlurCtx.drawImage(mwCan, 0, 0);
+    mwBlurCtx.filter = "none";
+    ctx.save();
+    ctx.globalAlpha = vis * (prefs.vis === "scope" ? 1 : 0.85) * (prefs.red ? 0.5 : 1);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(mwBlur, 0, 0, cssW, cssH);
+    ctx.restore();
+  }
+
+  // Fixed landscape: low hills and clumps of trees along the horizon, same every night.
+  const hash01 = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  const TREELINE = (() => {
+    const out = new Float32Array(721); // every 0.5° of azimuth
+    for (let k = 0; k <= 720; k++) {
+      const az = k / 2;
+      let hgt = 0.7 + 0.45 * Math.sin((az * 2 + 30) * DEG) + 0.3 * Math.sin((az * 5 + 110) * DEG) + 0.18 * Math.sin((az * 13 + 7) * DEG);
+      const clump = hash01(Math.floor(az / 6));         // some stretches wooded, some open
+      if (clump > 0.35) hgt += (0.5 + 1.3 * hash01(k)) * (0.6 + 0.4 * Math.sin(k * 1.7)) * clump;
+      out[k] = Math.max(0.15, hgt);
+    }
+    out[720] = out[0];
+    return out;
+  })();
+
+  function groundColour() {
+    if (prefs.red) return "rgb(8, 6, 6)";
+    const lift = twilightLevel() * 40 + moonLight() * 8;
+    return `rgb(${Math.round(5 + lift * 0.55)}, ${Math.round(7 + lift * 0.7)}, ${Math.round(7 + lift * 0.6)})`;
+  }
+
+  // Ground = screen half-plane where the view ray points below the horizon, topped by the treeline.
   function drawGround() {
     const ux = cam.r[2], uy = cam.u[2], uz = cam.f[2];
     const below = (sx, sy) => ((sx - CX) / K) * ux + (-(sy - CY) / K) * uy + uz < 0;
@@ -602,41 +761,57 @@
         poly.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
       }
     }
-    if (poly.length < 3) return;
-    ctx.beginPath();
-    ctx.moveTo(poly[0][0], poly[0][1]);
-    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i][0], poly[i][1]);
-    ctx.closePath();
-    ctx.fillStyle = prefs.red ? "rgba(14, 10, 10, 0.96)" : "rgba(12, 20, 14, 0.94)";
-    ctx.fill();
-
-    // Horizon line
-    ctx.strokeStyle = "rgba(134, 239, 172, 0.55)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    let started = false;
-    for (let az = 0; az <= 360; az += 2) {
-      const p = project(enuFromAzAlt(az, 0));
-      if (!p) { started = false; continue; }
-      if (!started) { ctx.moveTo(p[0], p[1]); started = true; } else ctx.lineTo(p[0], p[1]);
+    const fill = groundColour();
+    ctx.fillStyle = fill;
+    if (poly.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(poly[0][0], poly[0][1]);
+      for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i][0], poly[i][1]);
+      ctx.closePath();
+      ctx.fill();
     }
-    ctx.stroke();
+
+    // Treeline silhouette: a strip from the horizon up to the tree/hill height, in short runs
+    // so parts behind the viewer are skipped cleanly.
+    {
+      const step = currentFov() < 40 ? 1 : 2; // in 0.5° units
+      let run = [];
+      const flush = () => {
+        if (run.length >= 2) {
+          ctx.beginPath();
+          ctx.moveTo(run[0].top[0], run[0].top[1]);
+          for (let i = 1; i < run.length; i++) ctx.lineTo(run[i].top[0], run[i].top[1]);
+          for (let i = run.length - 1; i >= 0; i--) ctx.lineTo(run[i].base[0], run[i].base[1]);
+          ctx.closePath();
+          ctx.fill();
+        }
+        run = [];
+      };
+      for (let k = 0; k <= 720; k += step) {
+        const az = k / 2;
+        const top = project(enuFromAzAlt(az, TREELINE[k]));
+        const base = project(enuFromAzAlt(az, -0.5));
+        if (!top || !base) { flush(); continue; }
+        run.push({ top, base });
+      }
+      flush();
+    }
 
     // Cardinal points
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (let i = 0; i < 8; i++) {
-      const p = project(enuFromAzAlt(i * 45, 0));
+      const p = project(enuFromAzAlt(i * 45, -1));
       if (!p || p[0] < -20 || p[0] > cssW + 20 || p[1] < -20 || p[1] > cssH + 20) continue;
       const main = i % 2 === 0;
       ctx.font = `${main ? 700 : 600} ${main ? 15 : 12}px system-ui, sans-serif`;
-      ctx.fillStyle = i === 0 ? "#f87171" : "rgba(187, 247, 208, 0.9)";
+      ctx.fillStyle = i === 0 ? "#f87171" : "rgba(187, 247, 208, 0.75)";
       ctx.fillText(CARDINALS[i], p[0], p[1] + 5);
     }
   }
 
   function drawAltitudeRings() {
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.13)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.09)";
     ctx.lineWidth = 1;
     [30, 60].forEach((alt) => {
       ctx.beginPath();
@@ -674,7 +849,7 @@
   function drawConstellationLines() {
     const sel = selectedCon();
     if (prefs.lines) {
-      ctx.strokeStyle = sel ? "rgba(125, 160, 220, 0.22)" : "rgba(125, 160, 220, 0.4)";
+      ctx.strokeStyle = sel ? "rgba(125, 160, 220, 0.2)" : "rgba(125, 160, 220, 0.32)";
       ctx.lineWidth = 1;
       strokeConLines(null);
     }
@@ -754,32 +929,86 @@
     }
   }
 
+  // Faintest magnitude lost to a bright sky: twilight and moonlight wash out the faint stars.
+  function skyLimitPenalty() {
+    const S = sky.sunAlt;
+    let p = S > -6 ? 4.5 : S > -12 ? 1.3 + ((S + 12) / 6) * 3.2 : S > -18 ? ((S + 18) / 6) * 1.3 : 0;
+    p += 1.4 * moonLight();
+    return p;
+  }
+  // Atmospheric extinction: stars low down shine through more air and look fainter.
+  function extinction(sinAlt) {
+    const s = Math.max(0.0, sinAlt);
+    const airmass = 1 / (s + 0.025 * Math.exp(-11 * s));
+    return 0.25 * (airmass - 1);
+  }
+
+  // Soft glow sprites, one per star colour, so bright stars bloom like they do to the eye.
+  const glowSprites = new Map();
+  function glowSprite(color) {
+    let c = glowSprites.get(color);
+    if (c) return c;
+    c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d");
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, color);
+    grad.addColorStop(0.18, color + "99");
+    grad.addColorStop(0.45, color + "22");
+    grad.addColorStop(1, color + "00");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    glowSprites.set(color, c);
+    return c;
+  }
+
+  // One point of light: a sharp core plus a glow that grows with brightness.
+  function drawPointLight(x, y, mag, color, zoomS, fade) {
+    const flux = Math.pow(10, -0.4 * mag);
+    const core = Math.max(0.6, (0.7 + 1.9 * Math.pow(flux, 0.25)) * zoomS);
+    ctx.globalAlpha = fade * Math.min(1, 0.45 + 0.6 * Math.pow(flux, 0.2));
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, core, 0, Math.PI * 2);
+    ctx.fill();
+    if (mag < 3) {
+      const R = core * (5 + Math.min(6, Math.pow(flux, 0.35) * 2.5));
+      ctx.globalAlpha = fade * Math.min(0.8, 0.16 + 0.24 * Math.pow(flux, 0.5));
+      ctx.drawImage(glowSprite(color), x - R, y - R, R * 2, R * 2);
+    }
+    ctx.globalAlpha = 1;
+    return core;
+  }
+
   function drawStars(fov) {
-    const zoom = Math.sqrt(POINT_FOV_DEFAULT / fov);
+    const zoomS = Math.pow(POINT_FOV_DEFAULT / fov, 0.3);
     // Telescope mode shows fainter stars as you zoom in; naked eye stays at the eye's limit.
     const visLimit = VIS[prefs.vis].starLimit;
-    const limit = prefs.vis === "eye" ? visLimit : (fov > 95 ? 5.0 : fov > 60 ? 5.5 : visLimit);
+    const baseLimit = prefs.vis === "eye" ? visLimit : (fov > 95 ? 5.0 : fov > 60 ? 5.5 : visLimit);
+    // A bright sky hides faint stars (a telescope cuts through some of it).
+    const limit = baseLimit - skyLimitPenalty() * (prefs.vis === "scope" ? 0.7 : 1);
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (let i = 0; i < starCount; i++) {
       const mag = starMag[i];
-      if (mag > limit) break; // catalogue is sorted brightest first
+      if (mag > baseLimit) break; // catalogue is sorted brightest first
       const v = [sky.starEnu[i * 3], sky.starEnu[i * 3 + 1], sky.starEnu[i * 3 + 2]];
       if (v[2] < -0.01) continue;
       const p = project(v);
       if (!p || p[0] < -5 || p[0] > cssW + 5 || p[1] < -5 || p[1] > cssH + 5) continue;
-      const r = Math.max(0.55, (4.2 - 0.62 * mag) * 0.62 * zoom);
-      ctx.fillStyle = starColor[i];
-      ctx.globalAlpha = Math.min(1, Math.max(0.35, 1.25 - mag * 0.16));
-      ctx.beginPath();
-      ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
       const name = starName(i);
+      const eff = mag + extinction(v[2]);
+      const fade = clamp01((limit - eff) / 1.0 + 0.15);
+      if (fade <= 0) {
+        // Washed out: still tappable if it's a named star, but not drawn.
+        if (name) hitTargets.push({ x: p[0], y: p[1], r: 10, prio: 1, kind: "star", key: i });
+        continue;
+      }
+      const r = drawPointLight(p[0], p[1], eff, starColor[i], zoomS, fade);
       if (name || mag < 3.5) hitTargets.push({ x: p[0], y: p[1], r: Math.max(10, r + 6), prio: 1, kind: "star", key: i });
       if (name && prefs.labels && (mag <= 1.6 || (fov < 55 && mag <= 3.0) || (fov < 30 && mag <= 4.0))) {
         ctx.font = "500 11px system-ui, sans-serif";
-        ctx.fillStyle = "rgba(226, 232, 240, 0.75)";
+        ctx.fillStyle = "rgba(226, 232, 240, 0.7)";
         ctx.fillText(name, p[0] + r + 4, p[1]);
       }
     }
@@ -796,14 +1025,20 @@
       if (p2) angle = Math.atan2(p2[1] - p[1], p2[0] - p[0]);
     }
     const f = Number.isFinite(b.phase) ? b.phase : 0.5;
+    // Glow round the Moon, stronger the fuller it is.
+    const baseAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = baseAlpha * (0.25 + 0.6 * f);
+    const R = radius * (4 + 5 * f);
+    ctx.drawImage(glowSprite("#e8e6df"), p[0] - R, p[1] - R, R * 2, R * 2);
+    ctx.globalAlpha = baseAlpha;
     ctx.save();
     ctx.translate(p[0], p[1]);
     ctx.rotate(angle);
-    ctx.fillStyle = "#2b2f36";
+    ctx.fillStyle = "rgba(70, 76, 90, 0.35)"; // faint earthshine on the dark side
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#f1f5f9";
+    ctx.fillStyle = "#ebe8df";
     ctx.beginPath();
     ctx.arc(0, 0, radius, -Math.PI / 2, Math.PI / 2, false);
     ctx.ellipse(0, 0, Math.max(0.01, radius * Math.abs(1 - 2 * f)), radius, 0, Math.PI / 2, -Math.PI / 2, f < 0.5);
@@ -813,40 +1048,47 @@
 
   function drawBodies(fov) {
     const zoom = Math.sqrt(POINT_FOV_DEFAULT / fov);
+    const zoomS = Math.pow(POINT_FOV_DEFAULT / fov, 0.3);
     for (const b of sky.bodies) {
       if (prefs.vis === "eye" && SCOPE_ONLY_BODIES[b.id]) continue; // too faint to see unaided
       const p = project(b.v);
       if (!p || p[0] < -30 || p[0] > cssW + 30 || p[1] < -30 || p[1] > cssH + 30) continue;
       const belowHorizon = b.alt < 0;
-      ctx.globalAlpha = belowHorizon ? 0.35 : 1;
-      let r = b.size * zoom;
+      const fade = belowHorizon ? 0.35 : 1;
+      let r;
       if (b.id === "Moon" || b.id === "Sun") {
-        r = Math.max(r, K * Math.tan(0.26 * DEG)); // true size when zoomed in
+        r = Math.max(b.size * zoom, K * Math.tan(0.26 * DEG)); // true size when zoomed in
+        ctx.globalAlpha = fade;
         if (b.id === "Moon") drawMoon(b, p, r);
         else {
-          ctx.fillStyle = b.color;
+          const R = r * 6;
+          ctx.drawImage(glowSprite("#fde047"), p[0] - R, p[1] - R, R * 2, R * 2);
+          ctx.fillStyle = "#fff7d6";
           ctx.beginPath();
           ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
           ctx.fill();
         }
+        ctx.globalAlpha = 1;
       } else {
-        ctx.fillStyle = b.color;
-        ctx.beginPath();
-        ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
-        ctx.fill();
-        if (b.id === "Saturn") {
+        // Planets look like bright, steady stars to the eye.
+        const mag = (Number.isFinite(b.mag) ? b.mag : 1) + (belowHorizon ? 0 : extinction(b.v[2]));
+        r = drawPointLight(p[0], p[1], mag, b.color, zoomS * 1.1, fade);
+        if (b.id === "Saturn" && fov <= 20) {
+          ctx.globalAlpha = fade;
           ctx.strokeStyle = b.color;
           ctx.lineWidth = 1.2;
           ctx.beginPath();
-          ctx.ellipse(p[0], p[1], r * 2, r * 0.7, -0.35, 0, Math.PI * 2);
+          ctx.ellipse(p[0], p[1], r * 2.2, r * 0.8, -0.35, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.globalAlpha = 1;
         }
       }
+      ctx.globalAlpha = fade;
       ctx.font = "700 12px system-ui, sans-serif";
       ctx.fillStyle = b.color;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(belowHorizon ? `${b.label} (below horizon)` : b.label, p[0] + r + 5, p[1]);
+      ctx.fillText(belowHorizon ? `${b.label} (below horizon)` : b.label, p[0] + r + 6, p[1]);
       ctx.globalAlpha = 1;
       hitTargets.push({ x: p[0], y: p[1], r: Math.max(16, r + 8), prio: 3, kind: "body", key: b.id, body: b });
     }
@@ -1070,9 +1312,13 @@
     hitTargets = [];
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = skyColour();
-    ctx.fillRect(0, 0, cssW, cssH);
-
+    if (prefs.red) {
+      ctx.fillStyle = skyColour(); // near-black: protects night vision
+      ctx.fillRect(0, 0, cssW, cssH);
+    } else {
+      drawSkyBackground();
+    }
+    drawMilkyWay();
     drawAltitudeRings();
     drawConstellationLines();
     drawDsos(fov);

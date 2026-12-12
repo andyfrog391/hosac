@@ -2417,6 +2417,13 @@
             title: j.title,
             extract: j.extract,
             thumb: j.thumbnail && j.thumbnail.source,
+            // A bigger picture for the side panel: the original if it's a sensible size, otherwise
+            // an 800 px version of it (Wikimedia makes thumbnails at any width up to the original).
+            big: j.originalimage && j.originalimage.source && j.originalimage.width <= 1600
+              ? j.originalimage.source
+              : (j.thumbnail && j.thumbnail.source && j.originalimage && j.originalimage.width > 800
+                ? j.thumbnail.source.replace(/\/(\d+)px-/, "/800px-")
+                : j.thumbnail && j.thumbnail.source),
             url: (j.content_urls && j.content_urls.desktop && j.content_urls.desktop.page) || `https://en.wikipedia.org/wiki/${encodeURIComponent(t)}`
           };
         } catch (_) { /* offline or blocked: try the next title */ }
@@ -2438,9 +2445,16 @@
     // Keep it to roughly three sentences on the tablet.
     const sentences = w.extract.split(/(?<=[.!?])\s+(?=[A-Z“"(])/);
     const short = sentences.slice(0, 3).join(" ").trim();
+    const link = `<a href="${esc(w.url)}" target="_blank" rel="noopener" style="color:#fca5a5;font-size:11px;">Read more on Wikipedia ↗</a>`;
+    if (infoEl && infoEl.dataset.side) {
+      // Side panel: description first, then a big picture using the width of the panel.
+      const src = w.big || w.thumb;
+      return `<div style="margin:4px 0 6px;">${esc(short)}</div>${link}
+        ${src ? `<img src="${esc(src)}" alt="" style="display:block;width:100%;height:auto;max-height:42vh;object-fit:contain;background:#000;border-radius:10px;margin:10px 0 4px;border:1px solid rgba(248,113,113,0.35);${imgFilter}">` : ""}`;
+    }
     return `${w.thumb ? `<img src="${esc(w.thumb)}" alt="" style="float:right;width:96px;height:96px;object-fit:cover;border-radius:8px;margin:2px 0 6px 8px;border:1px solid rgba(248,113,113,0.35);${imgFilter}">` : ""}
       <div style="margin:4px 0 6px;">${esc(short)}</div>
-      <a href="${esc(w.url)}" target="_blank" rel="noopener" style="color:#fca5a5;font-size:11px;">Read more on Wikipedia ↗</a>
+      ${link}
       <div style="clear:both;"></div>`;
   }
 

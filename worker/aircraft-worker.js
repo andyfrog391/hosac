@@ -1,4 +1,6 @@
-// HOSAC aircraft worker — v1.4 (origin-locked to HOSAC, near-live cache)
+// HOSAC aircraft worker — v1.5 (origin-locked to HOSAC, near-live cache, more feeds, failure logging)
+// Feeds, in order: adsb.lol, ADSB One, adsb.fi (all ADSBExchange-v2 format), airplanes.live (off until
+// registered) and, only when all of those fail, OpenSky Network as a last resort (see OPENSKY_* below).
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
 //   /?lat=&lon=&dist=  or /aircraft?lat=&lon=&dist=   same, query-string form
@@ -37,6 +39,36 @@ const UPSTREAM_HEADERS = {
 // airplanes.live refuses unregistered users with HTTP 403 and asks you to email
 // them about your project. Leave this off until they have approved you.
 const AIRPLANES_LIVE_ENABLED = false;
+
+// ADSB One: another free community network with the same API (about 1 request a second allowed).
+// It is only asked when adsb.lol is slow or failing, so normal traffic stays on adsb.lol.
+const ADSB_ONE_ENABLED = true;
+
+// OpenSky Network: a separate receiver network, used only when every feed above has failed.
+// Without an account it allows about 400 small-area requests a day per address, and Cloudflare's
+// addresses are shared, so it may already be used up; it is still worth a try in an outage.
+// For a dependable allowance (4,000 a day), make a free OpenSky account, create an API client, and
+// add OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET as Secrets on this Worker.
+// OpenSky has no aircraft type, registration or military flag, so those are blank in its data.
+const OPENSKY_ENABLED = true;
+const OPENSKY_MIN_GAP_MS = 20 * 1000; // never more than one OpenSky call per 20 s
+const OPENSKY_TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token";
+let openskyLastCall = 0;
+let openskyCooldownUntil = 0;
+let openskyToken = null; // { token, until }
+let openskyLastError = null;
+
+// Failures are written to the Worker's logs (Cloudflare → Workers → aircraft → Logs), at most one
+// line per feed per LOG_GAP_MS so an outage doesn't flood them.
+const LOG_GAP_MS = 60 * 1000;
+const lastLogged = new Map();
+function logFailure(kind, detail) {
+  const key = `${kind}:${detail && detail.feed ? detail.feed : ""}`;
+  const now = Date.now();
+  if (now - (lastLogged.get(key) || 0) < LOG_GAP_MS) return;
+  lastLogged.set(key, now);
+  console.warn(JSON.stringify({ hosac: kind, ...detail }));
+}
 
 const UPSTREAM_TIMEOUT_MS = 3800;
 // Big circles (and the global /mil list) are large responses, so allow longer.
@@ -98,7 +130,11 @@ async function fetchJsonWithTimeout(feedName, feedUrl, cfOptions = undefined, ti
     const text = await res.text();
 
     if (res.status === 429) {
-      setCooldown(feedName, feedName === "adsb.lol" ? 25000 : 20000);
+      const retryAfter = Number(res.headers.get("Retry-After"));
+      const ms = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(5 * 60 * 1000, retryAfter * 1000)
+        : (feedName === "adsb.lol" ? 25000 : 20000);
+      setCooldown(feedName, ms);
     }
 
     if (res.status === 403) {
@@ -282,6 +318,9 @@ function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS) {
         }
 
         errors.push({ feed: feed.name, error: res.error });
+        if (res.status !== 429 || !/cooldown|retrying later/.test(res.error || "")) {
+          logFailure("feed-error", { feed: feed.name, status: res.status, error: res.error });
+        }
         launch(i + 1);
 
         if (settledCount >= feeds.length) {
@@ -405,9 +444,16 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.4",
+        version: "1.5",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
+        adsbOneEnabled: ADSB_ONE_ENABLED,
+        opensky: {
+          enabled: OPENSKY_ENABLED,
+          account: Boolean(env && env.OPENSKY_CLIENT_ID && env.OPENSKY_CLIENT_SECRET),
+          cooldownSec: Math.max(0, Math.ceil((openskyCooldownUntil - Date.now()) / 1000)),
+          lastError: openskyLastError
+        },
         cooldowns: Object.fromEntries(
           Array.from(feedCooldownUntil.entries())
             .filter(([, until]) => until > Date.now())
@@ -455,6 +501,7 @@ async function handleRequest(request, env, ctx) {
           };
           cacheTag = "STALE-MEMORY";
         } else {
+          logFailure("all-feeds-failed", { route: "/mil", errors: raced.errors });
           return jsonResponse({ success: false, source: "worker", ac: [], errors: raced.errors }, 502);
         }
       }
@@ -497,6 +544,9 @@ async function handleRequest(request, env, ctx) {
         { name: "adsb.lol", url: `https://api.adsb.lol/v2/point/${latStr}/${lonStr}/${dist}` },
         { name: "adsb.fi", url: `https://opendata.adsb.fi/api/v3/lat/${latStr}/lon/${lonStr}/dist/${dist}` }
       ];
+      if (ADSB_ONE_ENABLED) {
+        feeds.splice(1, 0, { name: "adsb.one", url: `https://api.adsb.one/v2/point/${latStr}/${lonStr}/${dist}` });
+      }
       if (AIRPLANES_LIVE_ENABLED) {
         feeds.push({ name: "airplanes.live", url: `https://api.airplanes.live/v2/point/${latStr}/${lonStr}/${dist}` });
       }
@@ -531,8 +581,18 @@ async function handleRequest(request, env, ctx) {
         } catch (_) {}
       }
 
-      const raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs);
+      let raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs);
       const errors = raced.errors;
+
+      // Every community feed failed: try OpenSky before falling back to old data.
+      if (!raced.res && OPENSKY_ENABLED) {
+        const os = await fetchOpenSkyCircle(lat, lon, dist, env);
+        if (os.ok) {
+          raced = { feedNames: ["opensky"], res: { now: os.now, ac: os.ac }, errors };
+        } else {
+          errors.push({ feed: "opensky", error: os.error });
+        }
+      }
 
       if (raced.res) {
         const payload = {
@@ -608,6 +668,17 @@ async function handleRequest(request, env, ctx) {
         );
       }
 
+      // No copy of this exact circle: use a bigger remembered circle with the same centre, trimmed down.
+      const wider = widerMemoryCircle(latStr, lonStr, dist, lat, lon);
+      if (wider) {
+        return jsonResponse(
+          { ...wider, success: true, stale: true, source: `${wider.source || "cache"}-stale`, errors },
+          200,
+          { "Cache-Control": "public, max-age=10", "X-HOSAC-Cache": "STALE-WIDER" }
+        );
+      }
+
+      logFailure("all-feeds-failed", { route: `/point ${latStr},${lonStr} ${dist}nm`, errors });
       return jsonResponse({ success: false, source: "worker", ac: [], errors }, 502);
     }
 
@@ -618,6 +689,7 @@ async function handleRequest(request, env, ctx) {
         { name: "adsb.lol", url: `https://api.adsb.lol/v2/hex/${hex}` },
         { name: "adsb.fi", url: `https://opendata.adsb.fi/api/v2/hex/${hex}` }
       ];
+      if (ADSB_ONE_ENABLED) feeds.push({ name: "adsb.one", url: `https://api.adsb.one/v2/hex/${hex}` });
       if (AIRPLANES_LIVE_ENABLED) feeds.push({ name: "airplanes.live", url: `https://api.airplanes.live/v2/hex/${hex}` });
 
       const results = await Promise.all(
@@ -646,5 +718,134 @@ async function handleRequest(request, env, ctx) {
     }
 
     return jsonResponse({ success: false, error: "Not Found" }, 404);
+  }
+}
+
+// ---- Helpers added in v1.5 ------------------------------------------------------------
+
+function distanceNm(lat1, lon1, lat2, lon2) {
+  const R = 3440.065; // Earth radius in nautical miles
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+// A remembered result for the same centre but a larger radius, cut down to the radius asked for.
+function widerMemoryCircle(latStr, lonStr, dist, lat, lon) {
+  let best = null;
+  for (const [key, entry] of memoryCache) {
+    const m = key.match(/^(-?[\d.]+)\/(-?[\d.]+)\/(\d+)$/);
+    if (!m || m[1] !== latStr || m[2] !== lonStr || Number(m[3]) < dist) continue;
+    if (Date.now() - entry.savedAt > MEMORY_STALE_MAX_MS) continue;
+    if (!best || entry.savedAt > best.savedAt) best = entry;
+  }
+  if (!best) return null;
+  const ac = (best.payload.ac || []).filter((a) => {
+    const aLat = Number(a && a.lat);
+    const aLon = Number(a && a.lon);
+    return Number.isFinite(aLat) && Number.isFinite(aLon) && distanceNm(lat, lon, aLat, aLon) <= dist;
+  });
+  return { ...best.payload, ac, total: ac.length, staleAgeSec: Math.round((Date.now() - best.savedAt) / 1000) };
+}
+
+async function openskyAuthHeader(env) {
+  if (!env || !env.OPENSKY_CLIENT_ID || !env.OPENSKY_CLIENT_SECRET) return {};
+  if (openskyToken && openskyToken.until - Date.now() > 60 * 1000) {
+    return { Authorization: `Bearer ${openskyToken.token}` };
+  }
+  try {
+    const res = await fetch(OPENSKY_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: env.OPENSKY_CLIENT_ID,
+        client_secret: env.OPENSKY_CLIENT_SECRET
+      })
+    });
+    if (!res.ok) throw new Error(`token HTTP ${res.status}`);
+    const j = await res.json();
+    openskyToken = { token: j.access_token, until: Date.now() + (Number(j.expires_in) || 1800) * 1000 };
+    return { Authorization: `Bearer ${openskyToken.token}` };
+  } catch (err) {
+    logFailure("opensky-auth", { feed: "opensky", error: String(err && err.message || err) });
+    return {}; // fall back to anonymous
+  }
+}
+
+// OpenSky state vector -> the ADSBExchange-v2 fields HOSAC uses.
+// [icao24, callsign, country, time_position, last_contact, lon, lat, baro_alt_m, on_ground,
+//  velocity_ms, true_track, vertical_rate_ms, sensors, geo_alt_m, squawk, spi, position_source, category]
+function openskyToReadsb(sv, nowSec) {
+  if (!Array.isArray(sv)) return null;
+  const lat = Number(sv[6]);
+  const lon = Number(sv[5]);
+  if (sv[6] == null || sv[5] == null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const M_TO_FT = 3.28084;
+  const out = {
+    hex: String(sv[0] || "").trim().toLowerCase(),
+    flight: sv[1] ? String(sv[1]) : undefined,
+    lat,
+    lon,
+    alt_baro: sv[8] ? "ground" : (Number.isFinite(sv[7]) ? Math.round(sv[7] * M_TO_FT) : undefined),
+    alt_geom: Number.isFinite(sv[13]) ? Math.round(sv[13] * M_TO_FT) : undefined,
+    gs: Number.isFinite(sv[9]) ? Math.round(sv[9] * 1.943844 * 10) / 10 : undefined,
+    track: Number.isFinite(sv[10]) ? sv[10] : undefined,
+    baro_rate: Number.isFinite(sv[11]) ? Math.round(sv[11] * 196.8504) : undefined,
+    squawk: sv[14] || undefined,
+    seen_pos: Number.isFinite(sv[3]) ? Math.max(0, nowSec - sv[3]) : undefined,
+    seen: Number.isFinite(sv[4]) ? Math.max(0, nowSec - sv[4]) : undefined,
+    src: "opensky"
+  };
+  return out;
+}
+
+async function fetchOpenSkyCircle(lat, lon, distNm, env) {
+  const now = Date.now();
+  if (now < openskyCooldownUntil) return { ok: false, error: openskyLastError || "cooldown" };
+  if (now - openskyLastCall < OPENSKY_MIN_GAP_MS) return { ok: false, error: "waiting (OpenSky allowance)" };
+  openskyLastCall = now;
+
+  const dLat = distNm / 60;
+  const dLon = distNm / (60 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const q = new URLSearchParams({
+    lamin: (lat - dLat).toFixed(3), lamax: (lat + dLat).toFixed(3),
+    lomin: (lon - dLon).toFixed(3), lomax: (lon + dLon).toFixed(3)
+  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_LARGE_MS);
+  try {
+    const res = await fetch(`https://opensky-network.org/api/states/all?${q}`, {
+      headers: { ...UPSTREAM_HEADERS, ...(await openskyAuthHeader(env)) },
+      signal: controller.signal
+    });
+    if (res.status === 429) {
+      const wait = Number(res.headers.get("X-Rate-Limit-Retry-After-Seconds"));
+      openskyCooldownUntil = Date.now() + (Number.isFinite(wait) && wait > 0 ? Math.min(wait, 6 * 3600) * 1000 : 15 * 60 * 1000);
+      openskyLastError = "HTTP 429 (daily allowance used up)";
+      logFailure("feed-error", { feed: "opensky", status: 429, error: openskyLastError });
+      return { ok: false, error: openskyLastError };
+    }
+    if (!res.ok) {
+      openskyLastError = `HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 403) openskyCooldownUntil = Date.now() + BLOCKED_COOLDOWN_MS;
+      logFailure("feed-error", { feed: "opensky", status: res.status, error: openskyLastError });
+      return { ok: false, error: openskyLastError };
+    }
+    const data = await res.json();
+    const nowSec = Number(data && data.time) || Math.floor(Date.now() / 1000);
+    const ac = (Array.isArray(data && data.states) ? data.states : [])
+      .map((sv) => openskyToReadsb(sv, nowSec))
+      .filter((a) => a && distanceNm(lat, lon, a.lat, a.lon) <= distNm);
+    openskyLastError = null;
+    return { ok: true, now: nowSec * 1000, ac };
+  } catch (err) {
+    openskyLastError = err && err.name === "AbortError" ? "timeout" : String(err && err.message || err);
+    logFailure("feed-error", { feed: "opensky", error: openskyLastError });
+    return { ok: false, error: openskyLastError };
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -3717,6 +3717,16 @@
 
     // The main query is clipped to the circle. If a followed / opened aircraft has left it, look for it
     // with a small query around its last known position so following continues until the user stops it.
+    // A tracked (or open) aircraft that has left the main circle is looked up on its own.
+    // This used to ask the worker for a fresh 30 nm circle around the aircraft on every 3.5 s poll.
+    // The centre moved with the aircraft, so every one missed the worker's cache and became extra
+    // calls to the ADS-B feeds, doubling HOSAC's traffic while tracking. That ran into the feed's
+    // rate limit, and then even the main map went without updates for minutes at a time.
+    // Now: one small lookup by ICAO hex, at most every PINNED_LOOKUP_MS per aircraft. Between
+    // lookups the aircraft keeps gliding on dead reckoning, as it does whenever a fix is missed.
+    const PINNED_LOOKUP_MS = 8000;
+    const pinnedLastLookup = new Map(); // id -> time of last lookup
+
     async function fetchPinnedOutsideCircle(rawList) {
         const found = [];
         const have = new Set();
@@ -3726,18 +3736,20 @@
         });
         const wanted = [];
         [acxTrackedId, avioActiveId].forEach((id) => { if (id && !have.has(id) && !wanted.includes(id)) wanted.push(id); });
+        const now = Date.now();
+        for (const [k, t] of pinnedLastLookup) {
+            if (!wanted.includes(k) && now - t > 60000) pinnedLastLookup.delete(k);
+        }
         for (const id of wanted) {
-            let pos = null;
-            const anim = aircraftAnimations.get(id);
-            if (anim && Number.isFinite(anim.curLat)) pos = { lat: anim.curLat, lon: anim.curLon };
+            if (now - (pinnedLastLookup.get(id) || 0) < PINNED_LOOKUP_MS) continue;
             const m = aircraftMetaCache.get(id) || (id === avioActiveId ? avioLastMeta : null);
-            if (!pos && m && m.ac && Number.isFinite(Number(m.ac.lat))) pos = { lat: Number(m.ac.lat), lon: Number(m.ac.lon) };
-            if (!pos) continue;
+            const hex = String((m && m.ac && m.ac.hex) || id).trim().toLowerCase();
+            if (!/^~?[0-9a-f]{6}$/.test(hex)) continue; // no ICAO address to look up
+            pinnedLastLookup.set(id, now);
             const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
             const tid = controller ? setTimeout(() => controller.abort(), 8000) : null;
             try {
-                const url = `${WORKER_URL}/lat/${encodeURIComponent(pos.lat.toFixed(2))}/lon/${encodeURIComponent(pos.lon.toFixed(2))}/dist/30`;
-                const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+                const res = await fetch(`${WORKER_URL}/hex/${encodeURIComponent(hex)}`, controller ? { signal: controller.signal } : undefined);
                 if (!res.ok) continue;
                 const data = await res.json();
                 const arr = Array.isArray(data) ? data : (Array.isArray(data.ac) ? data.ac : (Array.isArray(data.aircraft) ? data.aircraft : []));

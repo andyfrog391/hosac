@@ -2070,6 +2070,7 @@
         const ac = a.ac;
         const typ = [ac.t, ac.desc].filter(Boolean).join(" · ");
         html = titleHtml(`✈ ${esc(a.callsign || ac.hex || "Aircraft")}`, typ ? esc(typ) : "Aircraft")
+          + `<button type="button" data-ls-card="${esc(a.id)}" style="${BTN}margin:6px 6px 6px 0;">✈ Aircraft card</button>`
           + `<button type="button" data-ls-track="${esc(a.id)}" style="${BTN}margin:6px 0;">🎯 Track on main map</button>`;
         dyn = factRow("Where now", dirText(d.az, d.alt))
           + factRow("Altitude", `${Math.round(a.altFt).toLocaleString()} ft`)
@@ -2096,6 +2097,8 @@
       if (wasNewObject) infoEl.scrollTop = 0;
       const close = statEl.querySelector("[data-ls-close]");
       if (close) close.onclick = (e) => { e.stopPropagation(); clearSelection(); };
+      const card = statEl.querySelector("[data-ls-card]");
+      if (card) card.onclick = (e) => { e.stopPropagation(); openAircraftCard(card.getAttribute("data-ls-card")); };
       const track = statEl.querySelector("[data-ls-track]");
       if (track) track.onclick = (e) => {
         e.stopPropagation();
@@ -2108,6 +2111,10 @@
       dynEl.style.display = dyn ? "block" : "none";
     }
     infoEl.style.display = "block";
+  }
+
+  function openAircraftCard(id) {
+    if (id && typeof window.openAvioframeForAircraft === "function") window.openAvioframeForAircraft(id, false);
   }
 
   function clearSelection() {
@@ -2132,6 +2139,8 @@
       selected = { kind: "con", key: con };
     } else {
       selected = { kind: best.kind, key: best.key };
+      // Tapping an aircraft opens its full aircraft card, as it does on the aircraft map.
+      if (best.kind === "aircraft") openAircraftCard(best.key);
     }
     dirty = true;
     refreshInfo();

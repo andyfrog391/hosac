@@ -2,7 +2,7 @@
 # Used by .github/workflows/deploy-workers.yml: pushing a change to worker/rail-departures-worker.js deploys it.
 name = "hosac-rail"
 main = "rail-departures-worker.js"
-compatibility_date = "2025-11-01"
+compatibility_date = "2026-12-05"
 workers_dev = true
 
 # Keep the variables set in the Cloudflare dashboard (e.g. ALLOWED_ORIGINS).

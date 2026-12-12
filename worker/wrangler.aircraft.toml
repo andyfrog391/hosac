@@ -2,7 +2,7 @@
 # Used by .github/workflows/deploy-workers.yml: pushing a change to worker/aircraft-worker.js deploys it.
 name = "aircraft"
 main = "aircraft-worker.js"
-compatibility_date = "2025-11-01"
+compatibility_date = "2026-11-15"
 workers_dev = true
 
 # Keep the variables set in the Cloudflare dashboard (e.g. ALLOWED_ORIGINS).

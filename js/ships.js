@@ -388,6 +388,95 @@
     if (trackLine && trackLineFor === focus) L.polyline(trackLine, { color: "#fde68a", weight: 2.5, opacity: 0.7, dashArray: "6 5", interactive: false }).addTo(trailLayer);
   }
 
+  // ---------- ship photos (Wikimedia Commons, freely licensed, credited) ----------
+  // Commons files ship photos under "IMO 1234567" categories (often in a sub-category named after the ship).
+  const PHOTO_KEY = "hosac_ship_photos_v1";
+  const PHOTO_TTL_MS = 7 * 24 * 3600e3;
+  const photoMem = new Map(); // imo -> { at, photo|null } | Promise
+  const COMMONS = "https://commons.wikimedia.org/w/api.php";
+  function loadPhotoCache() { try { return JSON.parse(localStorage.getItem(PHOTO_KEY)) || {}; } catch (_) { return {}; } }
+  function savePhotoCache(c) {
+    try {
+      const keys = Object.keys(c);
+      if (keys.length > 300) keys.sort((a, b) => c[a].at - c[b].at).slice(0, keys.length - 300).forEach((k) => delete c[k]);
+      localStorage.setItem(PHOTO_KEY, JSON.stringify(c));
+    } catch (_) {}
+  }
+  const stripHtml = (h) => { const d = document.createElement("div"); d.innerHTML = String(h || ""); return (d.textContent || "").replace(/\s+/g, " ").trim(); };
+  async function commons(params) {
+    const q = new URLSearchParams(Object.assign({ format: "json", origin: "*", formatversion: "2" }, params));
+    const res = await fetch(`${COMMONS}?${q}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+  const IMG_PROPS = { prop: "imageinfo", iiprop: "url|extmetadata|size|mime", iiurlwidth: "960", iiextmetadatafilter: "Artist|LicenseShortName|DateTimeOriginal" };
+  function pickPhoto(pages) {
+    const list = (pages || []).filter((p) => p.imageinfo && p.imageinfo[0] && /image\/(jpeg|png|webp)/.test(p.imageinfo[0].mime || "image/jpeg"));
+    if (!list.length) return null;
+    // Prefer landscape photos (a ship side-on) over portrait close-ups.
+    list.sort((a, b) => (b.imageinfo[0].width / b.imageinfo[0].height >= 1.2) - (a.imageinfo[0].width / a.imageinfo[0].height >= 1.2));
+    const p = list[0], ii = p.imageinfo[0], md = ii.extmetadata || {};
+    return {
+      src: ii.thumburl || ii.url,
+      page: ii.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(p.title)}`,
+      artist: stripHtml(md.Artist && md.Artist.value).slice(0, 80) || "Unknown",
+      licence: stripHtml(md.LicenseShortName && md.LicenseShortName.value) || "see Commons",
+      date: stripHtml(md.DateTimeOriginal && md.DateTimeOriginal.value).slice(0, 10) || null
+    };
+  }
+  async function findPhoto(imo) {
+    const cat = `IMO ${imo}`;
+    // 1) Files anywhere under the IMO category (including the ship-name sub-categories).
+    try {
+      const j = await commons(Object.assign({ action: "query", generator: "search", gsrsearch: `deepcat:"${cat}"`, gsrnamespace: "6", gsrlimit: "8" }, IMG_PROPS));
+      const ph = pickPhoto(j.query && j.query.pages);
+      if (ph) return ph;
+    } catch (_) {}
+    // 2) Walk the category by hand: files in it, or in its first sub-categories.
+    const j = await commons(Object.assign({ action: "query", generator: "categorymembers", gcmtitle: `Category:${cat}`, gcmtype: "file|subcat", gcmlimit: "20" }, IMG_PROPS));
+    const pages = (j.query && j.query.pages) || [];
+    const direct = pickPhoto(pages.filter((p) => p.ns === 6));
+    if (direct) return direct;
+    for (const sub of pages.filter((p) => p.ns === 14).slice(0, 3)) {
+      const k = await commons(Object.assign({ action: "query", generator: "categorymembers", gcmtitle: sub.title, gcmtype: "file", gcmlimit: "8" }, IMG_PROPS));
+      const ph = pickPhoto(k.query && k.query.pages);
+      if (ph) return ph;
+    }
+    return null;
+  }
+  // Returns { photo } | { photo: null } when known, or undefined while loading (and repaints when done).
+  function shipPhoto(imo) {
+    if (!imo) return { photo: null };
+    const m = photoMem.get(imo);
+    if (m && !(m instanceof Promise)) return m;
+    if (m) return undefined;
+    const cache = loadPhotoCache();
+    if (cache[imo] && Date.now() - cache[imo].at < PHOTO_TTL_MS) { photoMem.set(imo, cache[imo]); return cache[imo]; }
+    const p = findPhoto(imo).then((photo) => {
+      const v = { at: Date.now(), photo };
+      photoMem.set(imo, v);
+      const c = loadPhotoCache(); c[imo] = v; savePhotoCache(c);
+      if (root && selected) paintCard();
+    }).catch(() => {
+      photoMem.set(imo, { at: Date.now(), photo: null, failed: true }); // try again next session
+      if (root && selected) paintCard();
+    });
+    photoMem.set(imo, p);
+    return undefined;
+  }
+  function photoBlock(s, big) {
+    if (!s.imo) return "";
+    const r = shipPhoto(s.imo);
+    if (r === undefined) return `<div style="margin:8px 0;height:${big ? 180 : 110}px;border-radius:8px;background:#0f172a;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:12px;">Looking for a photo…</div>`;
+    if (!r.photo) return big ? `<div style="margin:8px 0;padding:8px 10px;border-radius:8px;background:#0f172a;color:#64748b;font-size:12px;">No free photo of this ship on Wikimedia Commons yet. VesselFinder may have one (button below).</div>` : "";
+    const ph = r.photo;
+    return `<figure style="margin:8px 0;">
+        <a href="${esc(ph.page)}" target="_blank" rel="noopener"><img src="${esc(ph.src)}" alt="Photo of ${esc(title(s))}" loading="lazy" referrerpolicy="no-referrer"
+          style="display:block;width:100%;max-height:${big ? 250 : 150}px;object-fit:cover;border-radius:8px;background:#0f172a;" onerror="this.closest('figure').style.display='none'"></a>
+        <figcaption style="margin-top:3px;font-size:10px;color:#94a3b8;">Photo: ${esc(ph.artist)} · ${esc(ph.licence)}${ph.date ? ` · ${esc(ph.date)}` : ""} · <a href="${esc(ph.page)}" target="_blank" rel="noopener" style="color:#7dd3fc;">Wikimedia Commons</a>. May show the ship under an earlier name.</figcaption>
+      </figure>`;
+  }
+
   // ---------- panel ----------
   const BTN = "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;";
   const BTN_ON = "background:#0e7490;border-color:#22d3ee;color:#ecfeff;";
@@ -535,6 +624,7 @@
         </div>
         <button type="button" data-sclose="1" style="${BTN}min-width:44px;min-height:40px;font-size:14px;">${side ? "✕ Train departures" : "✕"}</button>
       </div>
+      ${photoBlock(s, Boolean(side))}
       ${bk ? `<div style="margin:6px 0;padding:6px 8px;border-radius:6px;background:#450a0a;border:1px solid #ef4444;color:#fecaca;font-weight:700;">Distress beacons can also be tests. If you think someone is in trouble at sea, call 999 and ask for the Coastguard.</div>` : ""}
       <div style="margin-top:6px;display:grid;gap:2px;">
         ${row("Status", esc(moving(s) ? `${navText(s) && !/moored|anchor/i.test(navText(s)) ? navText(s) : "Under way"} · ${s.sog.toFixed(1)} kn` : (navText(s) || "Stopped")))}

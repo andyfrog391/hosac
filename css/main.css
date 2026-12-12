@@ -819,10 +819,10 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
   border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.35));
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75);
 }
-/* Evening / Night Sky 60/40 stage split */
+/* Evening / Night Sky: Live Sky about 70%, aircraft map about 30% */
 [data-theme="night"] .dual-stage,
 body.night-mode .dual-stage {
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: 2.3fr 1fr;
 }
 
 @media (max-width: 900px) {

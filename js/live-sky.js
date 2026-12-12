@@ -125,7 +125,7 @@
 
   // ---------- state ----------
   const prefs = Object.assign(
-    { mode: "point", vis: "eye", lines: true, labels: true, aircraft: true, sats: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT,
+    { mode: "point", vis: "eye", allStars: false, lines: true, labels: true, aircraft: true, sats: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT,
       windowAz: 180, windowAlt: 30, windowFov: WINDOW_FOV_DEFAULT, windowSet: false, satGroup: "none" },
     (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (_) { return {}; } })()
   );
@@ -1338,7 +1338,8 @@
     const visLimit = VIS[prefs.vis].starLimit;
     const baseLimit = prefs.vis === "eye" ? visLimit : (fov > 95 ? 5.0 : fov > 60 ? 5.5 : visLimit);
     // A bright sky hides faint stars (a telescope cuts through some of it).
-    const limit = baseLimit - skyLimitPenalty() * (prefs.vis === "scope" ? 0.7 : 1);
+    // "All stars" ignores the bright sky so the full chart shows at any time.
+    const limit = prefs.allStars ? baseLimit : baseLimit - skyLimitPenalty() * (prefs.vis === "scope" ? 0.7 : 1);
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (let i = 0; i < starCount; i++) {
@@ -2021,7 +2022,7 @@
     if (prefs.mode === "point" && sensor.got) {
       drawSkyLayer(fov); // the view moves every frame anyway
     } else {
-      const key = [cssW, cssH, dpr, fov, cam.f.join(), cam.u.join(), sky.at, prefs.vis, prefs.lines, prefs.labels, prefs.red,
+      const key = [cssW, cssH, dpr, fov, cam.f.join(), cam.u.join(), sky.at, prefs.vis, prefs.allStars, prefs.lines, prefs.labels, prefs.red,
         selected ? `${selected.kind}:${selected.key}` : ""].join("|");
       if (!baseCan || baseCan.width !== canvas.width || baseCan.height !== canvas.height) {
         baseCan = document.createElement("canvas");
@@ -2412,6 +2413,7 @@
         <span style="width:6px;"></span>
         <button type="button" data-ls="eye" style="${BTN}pointer-events:auto;" title="Show what you can see unaided from a typical UK garden">👁 Naked eye</button>
         <button type="button" data-ls="scope" style="${BTN}pointer-events:auto;" title="Add fainter stars, Uranus, Neptune and galaxies, nebulae and clusters">🔭 Telescope</button>
+        <button type="button" data-ls="allStars" style="${BTN}pointer-events:auto;" title="Show every star in the chart, even in twilight or moonlight (not just what you can see now)">✨ All stars</button>
         <span style="width:6px;"></span>
         <button type="button" data-ls="zoomout" style="${BTN}pointer-events:auto;" aria-label="Zoom out">−</button>
         <button type="button" data-ls="zoomin" style="${BTN}pointer-events:auto;" aria-label="Zoom in">+</button>
@@ -2426,6 +2428,7 @@
       </div>
       <div id="livesky-msg" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;top:46px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,4,4,0.9);border:1px solid #b91c1c;color:#fecaca;font-size:12px;font-weight:600;cursor:default;max-width:90%;text-align:center;"></div>
       <div id="livesky-readout" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;position:absolute;left:10px;bottom:10px;padding:5px 9px;border-radius:8px;background:rgba(10,4,4,0.75);color:#fca5a5;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none;"></div>
+      <div id="livesky-cloud" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;right:10px;bottom:10px;padding:5px 11px;border-radius:8px;background:rgba(10,4,4,0.85);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;font-weight:700;pointer-events:none;white-space:nowrap;max-width:calc(100% - 20px);overflow:hidden;text-overflow:ellipsis;"></div>
       <div id="livesky-pass" role="button" title="Show the ISS" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:10px;bottom:42px;max-width:calc(100% - 380px);min-width:min(260px, calc(100% - 20px));padding:6px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.35);font-size:12px;font-weight:700;cursor:pointer;"></div>
       <div id="livesky-list" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:10px;top:80px;bottom:76px;width:min(340px, calc(100% - 20px));overflow:hidden;flex-direction:column;border-radius:10px;background:rgba(10,4,4,0.93);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;line-height:1.4;z-index:4;"></div>
       <div id="livesky-window" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(420px, calc(100% - 24px));max-height:calc(100% - 24px);overflow-y:auto;padding:14px 16px;border-radius:12px;background:rgba(10,4,4,0.94);border:1px solid #f87171;color:#fecaca;font-size:13px;line-height:1.45;z-index:5;"></div>
@@ -2508,7 +2511,7 @@
       zoomBy(action === "zoomin" ? 1 / 1.25 : 1.25);
     } else if (action === "sensorcheck") {
       runSensorCheck();
-    } else if (action === "lines" || action === "labels" || action === "aircraft" || action === "sats" || action === "red") {
+    } else if (action === "allStars" || action === "lines" || action === "labels" || action === "aircraft" || action === "sats" || action === "red") {
       prefs[action] = !prefs[action];
     }
     savePrefs();
@@ -2525,7 +2528,7 @@
 
   function syncHud() {
     if (!hud) return;
-    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", window: prefs.mode === "window", speed: clock.speed !== 1, satlist: listOpen, eye: prefs.vis === "eye", scope: prefs.vis === "scope", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, sats: prefs.sats, red: prefs.red };
+    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", window: prefs.mode === "window", speed: clock.speed !== 1, satlist: listOpen, eye: prefs.vis === "eye", scope: prefs.vis === "scope", allStars: !!prefs.allStars, lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, sats: prefs.sats, red: prefs.red };
     hud.querySelectorAll("[data-ls]").forEach((btn) => {
       const k = btn.getAttribute("data-ls");
       if (k in on) {
@@ -2560,6 +2563,30 @@
       : `⏩ ×${clock.speed} · sky time ${t.toLocaleDateString([], { weekday: "short" })} ${t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
     const mode = prefs.mode === "point" ? (sensor.got ? "📱" : "📱…") : prefs.mode === "window" ? "🪟" : "🗺";
     el.textContent = `${mode} Facing ${Math.round(d.az) % 360}° ${cardinal16(d.az)} · up ${Math.round(d.alt)}° · ${time}`;
+    updateCloudNote();
+  }
+
+  // Live Sky draws a clear sky, so say when the real one is clouded over (from the weather card).
+  function cloudNoteText() {
+    if (clock.speed !== 1) return ""; // sky time isn't now, so today's weather doesn't apply
+    const w = window.hosacWeatherSummary;
+    if (!w || Date.now() - (w.updatedAt || 0) > 3 * 3600e3) return "";
+    const cc = typeof w.cloudCover === "number" ? Math.round(w.cloudCover) : null;
+    if (w.rainState === "ACTIVE") return `🌧 Raining${cc != null ? ` · ${cc}% cloud` : ""}: you won't see these right now`;
+    if (cc == null) return "";
+    if (cc >= 80) return `☁ ${cc}% cloud: you won't see these right now`;
+    if (cc >= 50) return `⛅ ${cc}% cloud: you may catch some through gaps`;
+    return "";
+  }
+  let cloudNoteShown = null;
+  function updateCloudNote() {
+    const el = host && host.querySelector("#livesky-cloud");
+    if (!el) return;
+    const text = cloudNoteText();
+    if (text === cloudNoteShown) return;
+    cloudNoteShown = text;
+    el.textContent = text;
+    el.style.display = text ? "block" : "none";
   }
 
   // ---------- info card ----------

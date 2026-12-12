@@ -1,6 +1,8 @@
 /* HOSAC Live Sky
  * A real-time sky view drawn by HOSAC itself (no iframe), so it can:
  *   - follow the tablet's motion sensors ("point at the sky" mode), or be dragged ("chart" mode)
+ *   - "window" mode: the tablet stands still facing one direction and shows that part of the sky
+ *     live (stars rising and setting, satellites and aircraft crossing), with crossing alerts and time-lapse
  *   - stay in sync with the real time continuously
  *   - show HOSAC's own aircraft at their true position in the sky
  *   - show the ISS and the brightest satellites, with predicted visible passes
@@ -26,6 +28,9 @@
   const STUCK_SENSOR_MS = 2500;         // readings that haven't changed by then → sensor not working
   const POINT_FOV_DEFAULT = 65;
   const CHART_FOV_DEFAULT = 100;
+  const WINDOW_FOV_DEFAULT = 100;      // wide, like a big window
+  const WINDOW_ALERT_MS = 60 * 60e3;   // look this far ahead for satellites crossing the window
+  const HUD_HIDE_MS = 25000;           // window mode: hide the buttons after this long untouched
   const FOV_MIN = 15;
   const FOV_MAX = 120;
   const EARTH_R = 6371000;
@@ -120,10 +125,34 @@
 
   // ---------- state ----------
   const prefs = Object.assign(
-    { mode: "point", vis: "eye", lines: true, labels: true, aircraft: true, sats: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT },
+    { mode: "point", vis: "eye", lines: true, labels: true, aircraft: true, sats: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT,
+      windowAz: 180, windowAlt: 30, windowFov: WINDOW_FOV_DEFAULT, windowSet: false },
     (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (_) { return {}; } })()
   );
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {} };
+
+  // Sky clock: real time, or sped up for time-lapse (window mode). Aircraft always use real time.
+  const clock = { speed: 1, realAt: 0, skyAt: 0 };
+  const SPEEDS = [1, 60, 600];
+  function skyNow() {
+    return clock.speed === 1 ? Date.now() : clock.skyAt + (Date.now() - clock.realAt) * clock.speed;
+  }
+  function setSpeed(speed) {
+    const cur = skyNow();
+    clock.speed = speed;
+    clock.realAt = Date.now();
+    clock.skyAt = speed === 1 ? Date.now() : cur;
+    sky.at = 0;
+    satAt = 0;
+    dirty = true;
+  }
+
+  // Window mode state
+  let windowSetupOpen = false;   // setup panel showing: dragging the sky turns the window
+  let windowAlert = null;        // { sat, enterAt, side, mag } next satellite crossing the window
+  let windowAlertAt = 0;
+  let hudTouchedAt = Date.now();
+  let driftAt = 0;
 
   let host = null, canvas = null, ctx = null, hud = null, infoEl = null, msgEl = null;
   let cssW = 0, cssH = 0, dpr = 1;
@@ -653,7 +682,7 @@
     sensor.got = false;
     sensor.src = null;
     sensor.f = sensor.u = null;
-    prefs.mode = "chart";
+    if (prefs.mode !== "window") prefs.mode = "chart";
     savePrefs();
     syncHud();
     setMessage(text, offerCheck ? () => { setMessage(""); runSensorCheck(); } : undefined);
@@ -733,7 +762,9 @@
   }
 
   function updateCamera() {
-    if (prefs.mode === "point" && sensor.got && sensor.f && sensor.u) {
+    if (prefs.mode === "window") {
+      setCameraFromAzAlt(prefs.windowAz, prefs.windowAlt);
+    } else if (prefs.mode === "point" && sensor.got && sensor.f && sensor.u) {
       const f = sensor.f;
       const r = norm(cross(f, sensor.u));
       cam.f = f;
@@ -744,8 +775,11 @@
     }
   }
 
+  function fovKey() {
+    return prefs.mode === "point" ? "pointFov" : prefs.mode === "window" ? "windowFov" : "chartFov";
+  }
   function currentFov() {
-    return prefs.mode === "point" ? prefs.pointFov : prefs.chartFov;
+    return prefs[fovKey()];
   }
 
   // ---------- projection (gnomonic: great circles are straight lines) ----------
@@ -1381,6 +1415,7 @@
     // ISS (or the selected satellite): show the path of a pass in progress or due within 20 min.
     const pathIds = [ISS_ID];
     if (selected && selected.kind === "sat" && selected.key !== ISS_ID) pathIds.push(selected.key);
+    if (prefs.mode === "window" && windowAlert && !pathIds.includes(windowAlert.sat.id)) pathIds.push(windowAlert.sat.id);
     for (const id of pathIds) {
       const list = getPasses(id);
       const p = list && list.find((x) => x.start - now < 20 * 60e3 && x.end > now);
@@ -1443,7 +1478,13 @@
     if (!el) return;
     const list = prefs.sats && sats.length ? getPasses(ISS_ID) : null;
     let text = "", hot = false, target = null;
-    if (list) {
+    const winText = prefs.mode === "window" ? windowBannerText(now) : null;
+    if (winText) {
+      text = winText.text;
+      hot = winText.hot;
+    } else if (prefs.mode === "window" && clock.speed !== 1) {
+      text = `⏩ Time-lapse ×${clock.speed}: aircraft hidden. Tap ⏩ until ▶ Live to return to now.`;
+    } else if (list) {
       const live = satList.find((s) => s.sat.id === ISS_ID);
       const nowVis = live && live.st.el >= 0 && live.st.lit && sky.sunAlt < SAT_DARK_SUN_ALT;
       const next = list.find((p) => p.visible && p.visEnd > now && p.visMaxEl >= 15) || list.find((p) => p.visible && p.visEnd > now);
@@ -1647,7 +1688,8 @@
   function render(now) {
     if (!ctx || cssW < 10 || cssH < 10) return;
     if (now - sky.at > SKY_RECALC_MS) recomputeSky(now);
-    if (now - aircraftAt > AIRCRAFT_RECALC_MS) recomputeAircraft(now);
+    const realNow = Date.now();
+    if (realNow - aircraftAt > AIRCRAFT_RECALC_MS) recomputeAircraft(realNow);
     if (now - satAt > SAT_RECALC_MS) recomputeSats(now);
     updateCamera();
 
@@ -1686,7 +1728,8 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     drawSatellites(now, fov);
-    drawAircraft();
+    if (clock.speed === 1) drawAircraft(); // aircraft are live data: hidden while the sky is sped up
+    if (prefs.mode === "window") windowTick(now);
     drawSelectionRing();
     drawReticle();
     drawCompass();
@@ -1698,16 +1741,188 @@
   function loop(ts) {
     rafId = null;
     if (!running) return;
-    const now = Date.now();
+    const now = skyNow();
     // Sensor mode redraws at ~30 fps; chart mode when something changed, 4 fps while satellites
     // cross the view (they move ~0.5°/s, so that is smooth enough), otherwise once a second.
-    const interval = prefs.mode === "point" && sensor.got ? 33 : (dirty ? 16 : (satsMoving ? 250 : 1000));
+    const interval = prefs.mode === "point" && sensor.got ? 33 : (dirty ? 16 : (clock.speed !== 1 ? 100 : (satsMoving ? 250 : 1000)));
     if (ts - lastFrame >= interval) {
       lastFrame = ts;
       dirty = false;
       render(now);
     }
     rafId = requestAnimationFrame(loop);
+  }
+
+  // ---------- Window mode ----------
+  // Is a direction inside the window (on screen, in front)?
+  function inView(v, margin) {
+    const p = project(v);
+    const m = margin || 0;
+    return p && p[0] >= -m && p[0] <= cssW + m && p[1] >= -m && p[1] <= cssH + m ? p : null;
+  }
+
+  // Every 15 s: which named satellite crosses the window next (sunlit, dark sky, in the frame)?
+  function findWindowAlert(now) {
+    let best = null;
+    for (const id of Object.keys(SAT_INFO).map(Number)) {
+      const list = getPasses(id);
+      if (!list) continue;
+      const sat = sats.find((x) => x.id === id);
+      for (const pass of list) {
+        if (!pass.visible || pass.visEnd < now || pass.visStart > now + WINDOW_ALERT_MS) continue;
+        let prevP = null, enter = null, exit = null;
+        for (const pt of pass.path) {
+          if (!pt[3]) { prevP = null; continue; }
+          const v = enuFromAzAlt(pt[0], pt[1]);
+          const p = inView(v, 0);
+          if (p && !enter) {
+            // Which edge it comes in from: where the point just before was (or the nearest edge).
+            const q = prevP || p;
+            const dx = q[0] < 0 ? -1 : q[0] > cssW ? 1 : 0, dy = q[1] < 0 ? -1 : q[1] > cssH ? 1 : 0;
+            let side;
+            if (dx || dy) side = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "the left" : "the right") : (dy < 0 ? "the top" : "the bottom");
+            else {
+              const dl = p[0], dr = cssW - p[0], dt = p[1], db = cssH - p[1];
+              const mn = Math.min(dl, dr, dt, db);
+              side = mn === dl ? "the left" : mn === dr ? "the right" : mn === dt ? "the top" : "the bottom";
+            }
+            enter = { at: pt[2], side };
+          }
+          if (p) exit = pt[2];
+          prevP = project(v);
+        }
+        if (enter && exit >= now && (!best || enter.at < best.enterAt)) {
+          best = { sat, enterAt: enter.at, exitAt: exit, side: enter.side, mag: pass.mag };
+        }
+      }
+    }
+    return best;
+  }
+
+  function windowTick(now) {
+    const realNow = Date.now();
+    if (clock.speed === 1 && realNow - windowAlertAt > 15000) {
+      windowAlertAt = realNow;
+      windowAlert = prefs.sats && sats.length ? findWindowAlert(now) : null;
+    }
+    if (clock.speed !== 1) windowAlert = null;
+    // Hide the buttons on a display that's left alone; a tap brings them back.
+    if (hud) {
+      const hide = !windowSetupOpen && realNow - hudTouchedAt > HUD_HIDE_MS;
+      hud.style.opacity = hide ? "0" : "1";
+      hud.style.transition = "opacity 0.8s";
+    }
+    // Screen care: move the picture a few pixels every 10 minutes.
+    if (canvas && realNow - driftAt > 10 * 60e3) {
+      driftAt = realNow;
+      const dx = Math.round(Math.random() * 6 - 3), dy = Math.round(Math.random() * 6 - 3);
+      canvas.style.transform = `translate(${dx}px, ${dy}px)`;
+    }
+  }
+
+  function windowBannerText(now) {
+    if (!windowAlert || clock.speed !== 1) return null;
+    const a = windowAlert, name = satLabel(a.sat);
+    const mag = a.mag != null ? ` · mag ${a.mag.toFixed(1)}` : "";
+    if (a.enterAt <= now) return { text: `🛰 ${name} crossing your window now${mag}`, hot: true };
+    const until = a.enterAt - now;
+    return { text: `🛰 ${name} enters your window in ${fmtCountdown(until)}, from ${a.side}${mag}`, hot: until < 10 * 60e3 };
+  }
+
+  function showHud() {
+    hudTouchedAt = Date.now();
+    if (hud) hud.style.opacity = "1";
+  }
+
+  function openWindowPanel() {
+    const PANEL_BTN = BTN + "padding:8px 11px;font-size:13px;margin:3px;min-width:44px;min-height:38px;";
+    const el = host && host.querySelector("#livesky-window");
+    if (!el) return;
+    windowSetupOpen = true;
+    showHud();
+    el.innerHTML = `
+      <div style="font-size:15px;font-weight:800;color:#fff1f2;margin-bottom:4px;">🪟 Window view</div>
+      <div style="color:#fca5a5;margin-bottom:8px;">Stand the tablet where it will stay. The screen shows the sky in the direction its back faces.</div>
+      <div id="lsw-facing" style="font-size:20px;font-weight:800;color:#fff1f2;margin:6px 0;"></div>
+      <div><button type="button" data-lsw="compass" style="${PANEL_BTN}">🧭 Use the tablet's compass</button></div>
+      <div id="lsw-status" style="min-height:18px;color:#fca5a5;font-size:12px;"></div>
+      <div style="margin-top:4px;">${["N", "NE", "E", "SE", "S", "SW", "W", "NW"].map((d, i) => `<button type="button" data-lsw="dir" data-az="${i * 45}" style="${PANEL_BTN}">${d}</button>`).join("")}</div>
+      <div style="margin-top:4px;">Turn:
+        <button type="button" data-lsw="turn" data-d="-5" style="${PANEL_BTN}">◀ 5°</button><button type="button" data-lsw="turn" data-d="-1" style="${PANEL_BTN}">◀ 1°</button><button type="button" data-lsw="turn" data-d="1" style="${PANEL_BTN}">1° ▶</button><button type="button" data-lsw="turn" data-d="5" style="${PANEL_BTN}">5° ▶</button>
+      </div>
+      <div style="margin-top:4px;">Height:
+        <button type="button" data-lsw="tilt" data-d="-5" style="${PANEL_BTN}">▼ Lower</button><button type="button" data-lsw="tilt" data-d="5" style="${PANEL_BTN}">▲ Higher</button>
+      </div>
+      <div style="margin-top:8px;font-size:12px;color:#fca5a5;">Tip: tablet compasses are often 10–30° out indoors. For a precise line-up, check the direction on a map or a phone compass and use the turn buttons, or drag the sky sideways while this panel is open. Pinch to zoom.</div>
+      <div style="margin-top:10px;text-align:right;"><button type="button" data-lsw="done" style="${PANEL_BTN}${BTN_ON}">✓ Done</button></div>`;
+    el.style.display = "block";
+    el.querySelectorAll("[data-lsw]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const k = b.getAttribute("data-lsw");
+      if (k === "compass") readWindowCompass();
+      else if (k === "dir") prefs.windowAz = Number(b.getAttribute("data-az"));
+      else if (k === "turn") prefs.windowAz = (((prefs.windowAz + Number(b.getAttribute("data-d"))) % 360) + 360) % 360;
+      else if (k === "tilt") prefs.windowAlt = Math.max(0, Math.min(85, prefs.windowAlt + Number(b.getAttribute("data-d"))));
+      else if (k === "done") { prefs.windowSet = true; closeWindowPanel(); }
+      savePrefs();
+      syncWindowPanel();
+      windowAlertAt = 0;
+      dirty = true;
+    }));
+    el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    syncWindowPanel();
+  }
+
+  function closeWindowPanel() {
+    windowSetupOpen = false;
+    const el = host && host.querySelector("#livesky-window");
+    if (el) el.style.display = "none";
+    savePrefs();
+    windowAlertAt = 0;
+    showHud();
+  }
+
+  function syncWindowPanel() {
+    const f = host && host.querySelector("#lsw-facing");
+    if (f) f.textContent = `Facing ${Math.round(prefs.windowAz) % 360}° ${cardinal16(prefs.windowAz)} · centre ${Math.round(prefs.windowAlt)}° up`;
+  }
+
+  // Read the compass for ~2 s with the tablet in its stand and average it.
+  function readWindowCompass() {
+    const status = host && host.querySelector("#lsw-status");
+    const say = (t) => { if (status) status.textContent = t; };
+    say("Reading the compass… keep the tablet still in its stand.");
+    sensor.failed = false;
+    sensor.got = false;
+    sensor.f = sensor.u = null;
+    startSensors();
+    let sx = 0, sy = 0, n = 0;
+    const t0 = Date.now();
+    const iv = setInterval(() => {
+      if (sensor.got && sensor.f && sensor.src && sensor.src !== "rel") {
+        const h = Math.hypot(sensor.f[0], sensor.f[1]);
+        if (h > 0.3) { sx += sensor.f[0] / h; sy += sensor.f[1] / h; n++; }
+      }
+      if (n >= 14 || Date.now() - t0 > 7000) {
+        clearInterval(iv);
+        const src = sensor.src;
+        stopSensors();
+        sensor.got = false;
+        if (n >= 3) {
+          let az = Math.atan2(sx, sy) / DEG;
+          if (az < 0) az += 360;
+          prefs.windowAz = Math.round(az);
+          savePrefs();
+          syncWindowPanel();
+          dirty = true;
+          say(`Compass says ${Math.round(az)}° ${cardinal16(az)}. Fine-tune with the turn buttons if you know it's out.`);
+        } else {
+          say(src === "rel"
+            ? "This browser gives the tablet's movement but not compass north, so pick the direction with the buttons."
+            : "No compass reading came through. Pick the direction with the buttons instead.");
+        }
+      }
+    }, 150);
   }
 
   // ---------- HUD ----------
@@ -1720,6 +1935,9 @@
       <div id="livesky-hud" style="position:absolute;top:8px;left:8px;right:8px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;pointer-events:none;">
         <button type="button" data-ls="point" style="${BTN}pointer-events:auto;">📱 Point at sky</button>
         <button type="button" data-ls="chart" style="${BTN}pointer-events:auto;">🗺 Chart</button>
+        <button type="button" data-ls="window" style="${BTN}pointer-events:auto;" title="Tablet stays still on a stand: shows the sky in one direction, live">🪟 Window</button>
+        <button type="button" data-ls="windowsetup" style="${BTN}pointer-events:auto;display:none;" title="Set which way the window faces">⚙ Set up</button>
+        <button type="button" data-ls="speed" style="${BTN}pointer-events:auto;display:none;" title="Speed the sky up to watch it turn">▶ Live</button>
         <span style="width:6px;"></span>
         <button type="button" data-ls="eye" style="${BTN}pointer-events:auto;" title="Show what you can see unaided from a typical UK garden">👁 Naked eye</button>
         <button type="button" data-ls="scope" style="${BTN}pointer-events:auto;" title="Add fainter stars, Uranus, Neptune and galaxies, nebulae and clusters">🔭 Telescope</button>
@@ -1737,6 +1955,7 @@
       <div id="livesky-msg" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;top:46px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,4,4,0.9);border:1px solid #b91c1c;color:#fecaca;font-size:12px;font-weight:600;cursor:default;max-width:90%;text-align:center;"></div>
       <div id="livesky-readout" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;position:absolute;left:10px;bottom:10px;padding:5px 9px;border-radius:8px;background:rgba(10,4,4,0.75);color:#fca5a5;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none;"></div>
       <div id="livesky-pass" role="button" title="Show the ISS" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:10px;bottom:42px;max-width:calc(100% - 380px);min-width:min(260px, calc(100% - 20px));padding:6px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.35);font-size:12px;font-weight:700;cursor:pointer;"></div>
+      <div id="livesky-window" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(420px, calc(100% - 24px));max-height:calc(100% - 24px);overflow-y:auto;padding:14px 16px;border-radius:12px;background:rgba(10,4,4,0.94);border:1px solid #f87171;color:#fecaca;font-size:13px;line-height:1.45;z-index:5;"></div>
       <div id="livesky-info" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;right:10px;bottom:10px;width:min(340px, calc(100% - 20px));max-height:calc(100% - 70px);overflow-y:auto;padding:10px 12px;border-radius:10px;background:rgba(10,4,4,0.9);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;line-height:1.45;"></div>
     `;
     canvas = target.querySelector("#livesky-canvas");
@@ -1761,6 +1980,9 @@
     hud.querySelectorAll("[data-ls]").forEach((btn) => btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      // Buttons hidden on an untouched window display: the first tap only brings them back.
+      if (hud.style.opacity === "0") { showHud(); return; }
+      showHud();
       onHudButton(btn.getAttribute("data-ls"));
     }));
     bindPointer();
@@ -1772,10 +1994,28 @@
   }
 
   function onHudButton(action) {
+    if ((action === "point" || action === "chart") && prefs.mode === "window") {
+      closeWindowPanel();
+      if (clock.speed !== 1) setSpeed(1);
+      if (action === "chart") { prefs.chartAz = prefs.windowAz; prefs.chartAlt = prefs.windowAlt; }
+    }
     if (action === "point") {
       prefs.mode = "point";
       sensor.failed = false;
       startSensors();
+    } else if (action === "window") {
+      if (prefs.mode !== "window") {
+        prefs.mode = "window";
+        stopSensors();
+        if (!prefs.windowSet) openWindowPanel();
+      } else {
+        openWindowPanel();
+      }
+    } else if (action === "windowsetup") {
+      openWindowPanel();
+    } else if (action === "speed") {
+      const i = SPEEDS.indexOf(clock.speed);
+      setSpeed(SPEEDS[(i + 1) % SPEEDS.length]);
     } else if (action === "chart") {
       // Carry on looking where the sensors were pointing.
       if (prefs.mode === "point" && sensor.got) {
@@ -1800,7 +2040,7 @@
   }
 
   function zoomBy(factor) {
-    const key = prefs.mode === "point" ? "pointFov" : "chartFov";
+    const key = fovKey();
     prefs[key] = Math.max(FOV_MIN, Math.min(FOV_MAX, prefs[key] * factor));
     savePrefs();
     dirty = true;
@@ -1808,7 +2048,7 @@
 
   function syncHud() {
     if (!hud) return;
-    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", eye: prefs.vis === "eye", scope: prefs.vis === "scope", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, sats: prefs.sats, red: prefs.red };
+    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", window: prefs.mode === "window", speed: clock.speed !== 1, eye: prefs.vis === "eye", scope: prefs.vis === "scope", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, sats: prefs.sats, red: prefs.red };
     hud.querySelectorAll("[data-ls]").forEach((btn) => {
       const k = btn.getAttribute("data-ls");
       if (k in on) {
@@ -1816,6 +2056,11 @@
         btn.setAttribute("aria-pressed", on[k] ? "true" : "false");
       }
     });
+    const winOnly = prefs.mode === "window";
+    hud.querySelectorAll('[data-ls="windowsetup"],[data-ls="speed"]').forEach((b) => { b.style.display = winOnly ? "" : "none"; });
+    const sp = hud.querySelector('[data-ls="speed"]');
+    if (sp) sp.textContent = clock.speed === 1 ? "▶ Live" : `⏩ ×${clock.speed}`;
+    hud.querySelectorAll('[data-ls="sensorcheck"]').forEach((b) => { b.style.display = winOnly ? "none" : ""; });
     // Red light: tint everything red to protect night vision.
     if (canvas) canvas.style.filter = prefs.red ? "grayscale(1) sepia(1) saturate(7) hue-rotate(-38deg) brightness(0.85)" : "none";
   }
@@ -1832,8 +2077,11 @@
     const el = host && host.querySelector("#livesky-readout");
     if (!el) return;
     const d = azAltFromEnu(cam.f);
-    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    const mode = prefs.mode === "point" ? (sensor.got ? "📱" : "📱…") : "🗺";
+    const t = new Date(skyNow());
+    const time = clock.speed === 1
+      ? t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      : `⏩ ×${clock.speed} · sky time ${t.toLocaleDateString([], { weekday: "short" })} ${t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    const mode = prefs.mode === "point" ? (sensor.got ? "📱" : "📱…") : prefs.mode === "window" ? "🪟" : "🗺";
     el.textContent = `${mode} Facing ${Math.round(d.az) % 360}° ${cardinal16(d.az)} · up ${Math.round(d.alt)}° · ${time}`;
   }
 
@@ -2165,6 +2413,7 @@
     let downAt = null, moved = false, pinchStart = null;
 
     canvas.addEventListener("pointerdown", (e) => {
+      showHud();
       canvas.setPointerCapture(e.pointerId);
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       downAt = { x: e.clientX, y: e.clientY };
@@ -2183,7 +2432,7 @@
       if (pts.size === 2 && pinchStart) {
         const [a, b] = [...pts.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
-        const key = prefs.mode === "point" ? "pointFov" : "chartFov";
+        const key = fovKey();
         prefs[key] = Math.max(FOV_MIN, Math.min(FOV_MAX, pinchStart.fov * (pinchStart.d / Math.max(10, d))));
         dirty = true;
         return;
@@ -2192,6 +2441,16 @@
         // Gyro-only: dragging sideways turns the view to line it up with the real sky.
         const degPerPx = currentFov() / Math.max(cssW, cssH);
         sensor.yawDeg = (((sensor.yawDeg - (cur.x - prev.x) * degPerPx) % 360) + 360) % 360;
+        dirty = true;
+        return;
+      }
+      if (pts.size === 1 && prefs.mode === "window") {
+        // The window stays put; it can only be turned while its setup panel is open.
+        if (!windowSetupOpen) return;
+        const degPerPx = currentFov() / Math.max(cssW, cssH);
+        prefs.windowAz = (((prefs.windowAz - (cur.x - prev.x) * degPerPx) % 360) + 360) % 360;
+        prefs.windowAlt = Math.max(0, Math.min(85, prefs.windowAlt + (cur.y - prev.y) * degPerPx));
+        syncWindowPanel();
         dirty = true;
         return;
       }
@@ -2263,6 +2522,7 @@
 
   function stop() {
     running = false;
+    if (clock.speed !== 1) setSpeed(1);
     if (rafId) cancelAnimationFrame(rafId);
     rafId = null;
     stopSensors();
@@ -2278,6 +2538,9 @@
     // Diagnostics for the satellite layer (used by tests and the console).
     satStatus: () => ({ loaded: sats.length, aboveHorizon: satList.filter((s) => s.st.el > 0).length, sunlit: satList.filter((s) => s.st.el > 0 && s.st.lit).length, visible: satList.filter((s) => s.st.el > 0 && s.st.lit).map((s) => `${satLabel(s.sat)} el${Math.round(s.st.el)} mag${s.mag == null ? "?" : s.mag.toFixed(1)} ${Math.round(s.st.range)}km`), sunAlt: sky.sunAlt, dataAgeH: tleLoadedAt ? (Date.now() - tleLoadedAt) / 3600e3 : null }),
     refresh: () => { sky.at = 0; dirty = true; },
+    // Window mode diagnostics (tests / console).
+    windowStatus: () => ({ mode: prefs.mode, az: prefs.windowAz, alt: prefs.windowAlt, fov: prefs.windowFov, speed: clock.speed, setupOpen: windowSetupOpen,
+      alert: windowAlert ? { name: satLabel(windowAlert.sat), inSec: Math.round((windowAlert.enterAt - skyNow()) / 1000), side: windowAlert.side } : null }),
     // Open the details card for an object, e.g. select("body", "Saturn"), select("con", "Ori").
     sensorCheck: () => runSensorCheck(),
     select: (kind, key) => { selected = { kind, key }; dirty = true; refreshInfo(); }

@@ -1,0 +1,13 @@
+# Cloudflare deploy settings for the "hosac-rail" Worker.
+# Used by .github/workflows/deploy-workers.yml: pushing a change to worker/rail-departures-worker.js deploys it.
+name = "hosac-rail"
+main = "rail-departures-worker.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+# Keep the variables set in the Cloudflare dashboard (e.g. ALLOWED_ORIGINS).
+# Secrets such as API keys are never touched by a deploy.
+keep_vars = true
+
+[observability]
+enabled = true

@@ -1,0 +1,72 @@
+name: Deploy Cloudflare Workers
+
+# Runs when a Worker's code or settings change on main, or by hand from the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "worker/**"
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: "Which Worker to deploy"
+        type: choice
+        options: [all, aircraft, hosac-metoffice-warnings, hosac-rail]
+        default: all
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      aircraft: ${{ steps.filter.outputs.aircraft }}
+      metoffice: ${{ steps.filter.outputs.metoffice }}
+      rail: ${{ steps.filter.outputs.rail }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            aircraft:
+              - "worker/aircraft-worker.js"
+              - "worker/wrangler.aircraft.toml"
+            metoffice:
+              - "worker/metoffice-warnings-worker.js"
+              - "worker/wrangler.hosac-metoffice-warnings.toml"
+            rail:
+              - "worker/rail-departures-worker.js"
+              - "worker/wrangler.hosac-rail.toml"
+
+  deploy:
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - worker: aircraft
+            key: aircraft
+          - worker: hosac-metoffice-warnings
+            key: metoffice
+          - worker: hosac-rail
+            key: rail
+    steps:
+      - name: Decide whether to deploy
+        id: go
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            pick="${{ inputs.worker }}"
+            if [ "$pick" = "all" ] || [ "$pick" = "${{ matrix.worker }}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "run=${{ needs.changes.outputs[matrix.key] }}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.go.outputs.run == 'true'
+      - name: Deploy ${{ matrix.worker }}
+        if: steps.go.outputs.run == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          command: deploy --config wrangler.${{ matrix.worker }}.toml

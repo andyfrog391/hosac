@@ -417,6 +417,7 @@
   function stop() {
     if (root) root.removeEventListener("click", onClick);
     root = null;
+    removeSideCard();
     if (map) { try { map.remove(); } catch (_) {} }
     map = layer = trailLayer = homeMarker = null;
     markers = new Map();
@@ -486,9 +487,33 @@
 
   function row(k, v) { return v == null || v === "" ? "" : `<div style="display:flex;gap:8px;"><span style="color:#94a3b8;min-width:92px;">${k}</span><span style="flex:1;">${v}</span></div>`; }
 
+  // Side-by-side Transport layout: the ship card covers the train departures instead of the map.
+  let sideCard = null;
+  function sidePanel() {
+    const rail = document.getElementById("v2-transport-rail");
+    const split = rail && rail.parentElement;
+    if (!rail || !split || getComputedStyle(split).flexDirection === "column" || rail.clientWidth < 280) return null;
+    if (!sideCard || sideCard.parentElement !== rail) {
+      if (sideCard) sideCard.remove();
+      if (getComputedStyle(rail).position === "static") rail.style.position = "relative";
+      sideCard = document.createElement("div");
+      sideCard.id = "ships-card-side";
+      sideCard.style.cssText = "display:none;position:absolute;inset:0;z-index:50;overflow-y:auto;background:#020617;border:1px solid #475569;border-radius:10px;padding:14px 16px;color:#e2e8f0;font-size:14px;line-height:1.55;";
+      sideCard.addEventListener("click", onClick);
+      rail.appendChild(sideCard);
+    }
+    return sideCard;
+  }
+  function removeSideCard() {
+    if (sideCard) { sideCard.remove(); sideCard = null; }
+  }
+
   function paintCard() {
-    const el = root.querySelector("#ships-card");
-    if (!el) return;
+    const mapCard = root.querySelector("#ships-card");
+    if (!mapCard) return;
+    const side = sidePanel();
+    const el = side || mapCard;
+    if (side) mapCard.style.display = "none";
     const base = selected && (byMmsi.get(selected) || (trackedFar && trackedFar.ship && trackedFar.ship.mmsi === selected ? trackedFar.ship : null));
     if (!selected || !base) { el.style.display = "none"; return; }
     const d = details.get(selected);
@@ -505,10 +530,10 @@
     el.innerHTML = `
       <div style="display:flex;gap:8px;align-items:flex-start;">
         <div style="flex:1 1 auto;min-width:0;">
-          <div style="font-size:15px;font-weight:800;color:#f8fafc;">${flagEmoji(s.flag)} ${esc(title(s))}</div>
+          <div style="font-size:${side ? 20 : 15}px;font-weight:800;color:#f8fafc;">${flagEmoji(s.flag)} ${esc(title(s))}</div>
           <div style="color:${c.color};font-weight:700;">${esc(c.label)}${bk ? ` · ${esc(bk)}` : ""}</div>
         </div>
-        <button type="button" data-sclose="1" style="${BTN}min-width:44px;min-height:40px;font-size:14px;">✕</button>
+        <button type="button" data-sclose="1" style="${BTN}min-width:44px;min-height:40px;font-size:14px;">${side ? "✕ Train departures" : "✕"}</button>
       </div>
       ${bk ? `<div style="margin:6px 0;padding:6px 8px;border-radius:6px;background:#450a0a;border:1px solid #ef4444;color:#fecaca;font-weight:700;">Distress beacons can also be tests. If you think someone is in trouble at sea, call 999 and ask for the Coastguard.</div>` : ""}
       <div style="margin-top:6px;display:grid;gap:2px;">
@@ -591,7 +616,7 @@
     else if (d.sselect) {
       // Narrow map (tablet half-screen): the list and the card would overlap, so close the list.
       const mapEl = root.querySelector("#ships-map");
-      if (mapEl && mapEl.clientWidth < 760) listOpen = false;
+      if (mapEl && mapEl.clientWidth < 760 && !sidePanel()) listOpen = false;
       select(d.sselect); const s = byMmsi.get(d.sselect); if (s && map) map.panTo([s.lat, s.lon]); return; }
     else if (d.sclose) selected = null;
     else if (d.strack) { track(d.strack); return; }

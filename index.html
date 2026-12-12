@@ -1,12 +1,37 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="day">
 <head>
-  <!-- HOSAC_ASSET_VERSION: bump the ?v= on every local script/stylesheet after a change, so tablets fetch the new files straight away (GitHub Pages lets browsers keep old copies for 10 minutes). -->
+  <!-- HOSAC_ASSET_VERSION: on every change, bump the ?v= on local scripts/stylesheets, HOSAC_VERSION below and version.txt (all the same value). -->
+  <script>
+    // Auto-update: GitHub Pages lets browsers keep index.html for up to 10 minutes, so a screen
+    // that stays open could run old code. Every 5 minutes (and when the screen wakes) HOSAC checks
+    // version.txt; if a newer version is published it reloads itself with ?v=<version>, which
+    // fetches the new page straight away.
+    window.HOSAC_VERSION = "20261212j";
+    (function () {
+      function check() {
+        fetch("version.txt?t=" + Date.now(), { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.text() : null; })
+          .then(function (v) {
+            v = v && v.trim();
+            if (!v || v === window.HOSAC_VERSION || !/^[\w.-]{1,40}$/.test(v)) return;
+            var u = new URL(location.href);
+            if (u.searchParams.get("v") === v) return; // already tried this version: don't loop
+            u.searchParams.set("v", v);
+            location.replace(u.toString());
+          })
+          .catch(function () {});
+      }
+      setTimeout(check, 4000);
+      setInterval(check, 5 * 60 * 1000);
+      document.addEventListener("visibilitychange", function () { if (!document.hidden) check(); });
+    })();
+  </script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>HOSAC V2 — Situational Awareness Command</title>
-  <link rel="stylesheet" href="vendor/leaflet/leaflet.css?v=20261212i" />
-  <link rel="stylesheet" href="css/main.css?v=20261212i" />
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css?v=20261212j" />
+  <link rel="stylesheet" href="css/main.css?v=20261212j" />
 </head>
 <body class="hosac-app">
 
@@ -254,22 +279,22 @@
     </div>
   </div>
 
-  <script src="vendor/leaflet/leaflet.js?v=20261212i"></script>
-  <script src="js/track-replay.js?v=20261212i"></script>
-  <script src="vendor/rail/stations.js?v=20261212i"></script>
-  <script src="js/rail.js?v=20261212i"></script>
-  <script src="js/v2-shell.js?v=20261212i"></script>
-  <script src="js/location.js?v=20261212i"></script>
-  <script src="js/weather.js?v=20261212i"></script>
-  <script src="js/aircraft.js?v=20261212i"></script>
-  <script src="js/aircraft-view.js?v=20261212i"></script>
-  <script src="js/alerts.js?v=20261212i"></script>
-  <script src="vendor/astronomy-engine/astronomy.browser.min.js?v=20261212i"></script>
-  <script src="vendor/sky/sky-data.js?v=20261212i"></script>
-  <script src="vendor/satellite-js/satellite.min.js?v=20261212i"></script>
-  <script src="js/live-sky.js?v=20261212i"></script>
-  <script src="js/astronomy.js?v=20261212i"></script>
-  <script src="js/app.js?v=20261212i"></script>
-  <script src="js/night-mode.js?v=20261212i"></script>
+  <script src="vendor/leaflet/leaflet.js?v=20261212j"></script>
+  <script src="js/track-replay.js?v=20261212j"></script>
+  <script src="vendor/rail/stations.js?v=20261212j"></script>
+  <script src="js/rail.js?v=20261212j"></script>
+  <script src="js/v2-shell.js?v=20261212j"></script>
+  <script src="js/location.js?v=20261212j"></script>
+  <script src="js/weather.js?v=20261212j"></script>
+  <script src="js/aircraft.js?v=20261212j"></script>
+  <script src="js/aircraft-view.js?v=20261212j"></script>
+  <script src="js/alerts.js?v=20261212j"></script>
+  <script src="vendor/astronomy-engine/astronomy.browser.min.js?v=20261212j"></script>
+  <script src="vendor/sky/sky-data.js?v=20261212j"></script>
+  <script src="vendor/satellite-js/satellite.min.js?v=20261212j"></script>
+  <script src="js/live-sky.js?v=20261212j"></script>
+  <script src="js/astronomy.js?v=20261212j"></script>
+  <script src="js/app.js?v=20261212j"></script>
+  <script src="js/night-mode.js?v=20261212j"></script>
 </body>
 </html>

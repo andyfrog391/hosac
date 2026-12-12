@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HOSAC aircraft feed test</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 18px; background: #0b1220; color: #e2e8f0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  p { margin: 6px 0 14px; color: #94a3b8; max-width: 60em; }
+  table { border-collapse: collapse; width: 100%; max-width: 900px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+  th { color: #94a3b8; font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
+  .ok { color: #4ade80; font-weight: 700; }
+  .bad { color: #f87171; font-weight: 700; }
+  .warn { color: #fbbf24; font-weight: 700; }
+  .muted { color: #64748b; }
+  button { min-height: 44px; padding: 8px 18px; margin: 4px 8px 12px 0; border-radius: 8px; border: 2px solid #475569; background: #1e293b; color: #f8fafc; font: 700 15px system-ui, sans-serif; cursor: pointer; }
+  button.primary { background: #ea580c; border-color: #fdba74; }
+  #where { color: #cbd5e1; }
+  #copied { color: #4ade80; margin-left: 6px; }
+</style>
+</head>
+<body>
+  <h1>Aircraft feed test</h1>
+  <p>Checks which free aircraft data sources answer when this device asks them directly (not through HOSAC's Cloudflare Worker).
+     Run it on the tablet, then tap <b>Copy results</b> and paste them to Claude.</p>
+  <div id="where">Location: finding…</div>
+  <div>
+    <button class="primary" id="run" type="button">Run test</button>
+    <button id="copy" type="button">Copy results</button><span id="copied"></span>
+  </div>
+  <table>
+    <thead><tr><th>Source</th><th>Result</th><th>Aircraft</th><th>Time</th><th>Details</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+<script>
+(function () {
+  "use strict";
+  const RADIUS_NM = 25;
+  let lat = 51.725, lon = -2.533, where = "Lydney (default)";
+  const results = [];
+
+  const sources = [
+    { name: "adsb.lol", url: () => `https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${RADIUS_NM}` },
+    { name: "adsb.fi", url: () => `https://opendata.adsb.fi/api/v3/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/${RADIUS_NM}` },
+    { name: "airplanes.live", url: () => `https://api.airplanes.live/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${RADIUS_NM}` },
+    { name: "ADSB One", url: () => `https://api.adsb.one/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/${RADIUS_NM}` },
+    { name: "OpenSky (no account)", url: () => {
+        const d = RADIUS_NM / 60, e = RADIUS_NM / (60 * Math.cos(lat * Math.PI / 180));
+        return `https://opensky-network.org/api/states/all?lamin=${(lat - d).toFixed(3)}&lamax=${(lat + d).toFixed(3)}&lomin=${(lon - e).toFixed(3)}&lomax=${(lon + e).toFixed(3)}`;
+      } },
+    { name: "HOSAC Worker (for comparison)", url: () => `https://aircraft.andrew-froggatt01.workers.dev/lat/${lat.toFixed(2)}/lon/${lon.toFixed(2)}/dist/${RADIUS_NM}` }
+  ];
+
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function render() {
+    document.getElementById("rows").innerHTML = sources.map((s, i) => {
+      const r = results[i];
+      if (!r) return `<tr><td>${esc(s.name)}</td><td class="muted">Not run</td><td></td><td></td><td></td></tr>`;
+      if (r.pending) return `<tr><td>${esc(s.name)}</td><td class="muted">Testing…</td><td></td><td></td><td></td></tr>`;
+      const cls = r.verdict === "Works" ? "ok" : r.verdict === "Answers, no data" ? "warn" : "bad";
+      return `<tr><td>${esc(s.name)}</td><td class="${cls}">${esc(r.verdict)}</td><td>${r.count == null ? "–" : r.count}</td><td>${r.ms} ms</td><td class="muted">${esc(r.detail)}</td></tr>`;
+    }).join("");
+  }
+
+  async function test(i) {
+    const s = sources[i];
+    results[i] = { pending: true }; render();
+    const t0 = performance.now();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const res = await fetch(s.url(), { signal: ctl.signal, cache: "no-store" });
+      const text = await res.text();
+      const ms = Math.round(performance.now() - t0);
+      if (!res.ok) {
+        results[i] = { verdict: `Refused (HTTP ${res.status})`, count: null, ms, detail: text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) };
+      } else {
+        let count = null;
+        try {
+          const j = JSON.parse(text);
+          if (Array.isArray(j.ac)) count = j.ac.length;
+          else if (Array.isArray(j.aircraft)) count = j.aircraft.length;
+          else if (Array.isArray(j.states)) count = j.states.length;
+          else if (j && j.states === null) count = 0;
+        } catch (_) {}
+        results[i] = { verdict: count == null ? "Answers, no data" : "Works", count, ms, detail: count == null ? text.slice(0, 120) : "" };
+      }
+    } catch (err) {
+      const ms = Math.round(performance.now() - t0);
+      results[i] = {
+        verdict: err && err.name === "AbortError" ? "No answer (timed out)" : "Blocked for web pages",
+        count: null, ms,
+        detail: err && err.name === "AbortError" ? "Gave up after 10 s" : "The browser refused the reply (the source doesn't allow web pages to use it), or it couldn't be reached"
+      };
+    } finally {
+      clearTimeout(timer);
+      render();
+    }
+  }
+
+  async function runAll() {
+    const btn = document.getElementById("run");
+    btn.disabled = true;
+    for (let i = 0; i < sources.length; i++) {
+      await test(i);
+      await new Promise((r) => setTimeout(r, 1200)); // stay well inside each source's 1 request / second limit
+    }
+    btn.disabled = false;
+  }
+
+  function resultsText() {
+    const lines = [`HOSAC feed test ${new Date().toISOString()} — ${where} (${lat.toFixed(3)}, ${lon.toFixed(3)}), ${navigator.userAgent}`];
+    sources.forEach((s, i) => {
+      const r = results[i];
+      lines.push(r && !r.pending ? `${s.name}: ${r.verdict}; aircraft ${r.count == null ? "-" : r.count}; ${r.ms} ms${r.detail ? "; " + r.detail : ""}` : `${s.name}: not run`);
+    });
+    return lines.join("\n");
+  }
+
+  document.getElementById("run").addEventListener("click", runAll);
+  document.getElementById("copy").addEventListener("click", async () => {
+    const out = document.getElementById("copied");
+    try { await navigator.clipboard.writeText(resultsText()); out.textContent = "Copied"; }
+    catch (_) { window.prompt("Copy these results:", resultsText()); }
+    setTimeout(() => { out.textContent = ""; }, 3000);
+  });
+
+  // Use HOSAC's saved or locked location if there is one, otherwise ask for GPS, otherwise Lydney.
+  function setWhere() { document.getElementById("where").textContent = `Location: ${where} (${lat.toFixed(3)}, ${lon.toFixed(3)})`; }
+  try {
+    const lock = JSON.parse(localStorage.getItem("hosac_location_lock_v1") || "null")
+      || JSON.parse(localStorage.getItem("hosac_last_location_v1") || "null");
+    if (lock && Number.isFinite(Number(lock.lat)) && Number.isFinite(Number(lock.lon))) {
+      lat = Number(lock.lat); lon = Number(lock.lon); where = lock.name || "HOSAC's location";
+    }
+  } catch (_) {}
+  setWhere();
+  render();
+})();
+</script>
+</body>
+</html>

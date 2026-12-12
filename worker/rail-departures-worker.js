@@ -1,4 +1,4 @@
-// HOSAC rail departures worker (hosac-rail) v1.3
+// HOSAC rail departures worker (hosac-rail) v1.4
 // Returns a small, tidy JSON departure board for one station: times, delays, platforms,
 // cancellations, number of coaches and calling points. Two possible sources, either or both:
 //   - National Rail live departure boards (Darwin, via the Rail Data Marketplace): preferred
@@ -22,7 +22,7 @@ const DEFAULT_LDB_URL =
 const CACHE_TTL_MS = 30 * 1000; // boards change minute by minute; 30 s is plenty
 const STALE_TTL_MS = 10 * 60 * 1000; // serve an older copy if National Rail blips
 const UPSTREAM_TIMEOUT_MS = 8000;
-const VERSION = "1.3";
+const VERSION = "1.4";
 
 // In-memory cache per station (the Cache API does nothing on *.workers.dev addresses).
 const mem = new Map(); // key -> { body, savedAt }
@@ -35,7 +35,9 @@ function allowedOrigin(request, env) {
 		.filter(Boolean);
 	if (list.length === 0) return { ok: true, value: "*" };
 	const origin = request.headers.get("Origin");
-	if (!origin) return { ok: true, value: list[0] }; // direct visit / curl
+	// No Origin means a request from outside a web page (curl, a script). Refuse it, so nobody
+	// else can use up the National Rail / Realtime Trains allowance; /health is still open (below).
+	if (!origin) return { ok: false, value: list[0] };
 	if (list.includes(origin)) return { ok: true, value: origin };
 	return { ok: false, value: list[0] };
 }

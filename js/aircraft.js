@@ -2,7 +2,9 @@
     "use strict";
 
     const WORKER_URL = "https://aircraft.andrew-froggatt01.workers.dev";
-    const AIRCRAFT_REFRESH_MS = 3500;
+    // Every 5 s: the map glides aircraft along between fixes, so this looks as smooth as 3.5 s did,
+    // and it keeps HOSAC under adsb.lol's rate limit (the Worker caches each circle for 4 s).
+    const AIRCRAFT_REFRESH_MS = 5000;
     const WORKER_TIMEOUT_MS = 6500;
 
     const MILES_PER_NM = 1.15078;

@@ -1,5 +1,5 @@
-// HOSAC aircraft worker — v1.5 (origin-locked to HOSAC, near-live cache, more feeds, failure logging)
-// Feeds, in order: adsb.lol, ADSB One, adsb.fi (all ADSBExchange-v2 format), airplanes.live (off until
+// HOSAC aircraft worker — v1.6 (origin-locked to HOSAC, near-live cache, time budget, failure logging)
+// Feeds, in order: adsb.lol, adsb.fi (both ADSBExchange-v2 format), airplanes.live (off until
 // registered) and, only when all of those fail, OpenSky Network as a last resort (see OPENSKY_* below).
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
@@ -16,9 +16,10 @@ const feedBlockedReason = new Map();
 // data when every upstream feed is failing.
 const memoryCache = new Map();
 const MEMORY_FRESH_MS = 10 * 1000;
-// The main map polls every 3.5 s and animates between fixes, so the circle route must
+// The main map polls every 5 s and animates between fixes, so the circle route must
 // hand out near-live data: a 10-15 s old copy makes every aircraft jump back, then forward.
-const CIRCLE_FRESH_MS = 2500;
+// 4 s means a second request inside one poll (another tab, the tracking lookup) shares the answer.
+const CIRCLE_FRESH_MS = 4000;
 const MEMORY_STALE_MAX_MS = 10 * 60 * 1000;
 const MEMORY_MAX_ENTRIES = 80;
 
@@ -40,9 +41,9 @@ const UPSTREAM_HEADERS = {
 // them about your project. Leave this off until they have approved you.
 const AIRPLANES_LIVE_ENABLED = false;
 
-// ADSB One: another free community network with the same API (about 1 request a second allowed).
-// It is only asked when adsb.lol is slow or failing, so normal traffic stays on adsb.lol.
-const ADSB_ONE_ENABLED = true;
+// ADSB One: another free community network with the same API. Off: like adsb.fi, it refuses
+// requests from Cloudflare's servers (HTTP 403), so it can't help a Worker.
+const ADSB_ONE_ENABLED = false;
 
 // OpenSky Network: a separate receiver network, used only when every feed above has failed.
 // Without an account it allows about 400 small-area requests a day per address, and Cloudflare's
@@ -83,6 +84,10 @@ const MERGE_GRACE_MS = 450;
 // A feed that answers 403 is blocking us (adsb.fi blocks Cloudflare Worker IPs;
 // airplanes.live needs registration). Don't keep asking it every few seconds.
 const BLOCKED_COOLDOWN_MS = 15 * 60 * 1000;
+// HOSAC gives up on a request after 6.5 s, so answer within this budget with the best data we have.
+const RESPONSE_BUDGET_MS = 5000;
+// OpenSky is only tried if at least this much of the budget is left.
+const OPENSKY_MIN_TIME_MS = 1200;
 
 function jsonResponse(obj, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(obj), {
@@ -444,7 +449,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.5",
+        version: "1.6",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         adsbOneEnabled: ADSB_ONE_ENABLED,
@@ -534,11 +539,12 @@ async function handleRequest(request, env, ctx) {
         return jsonResponse({ success: false, error: "Invalid coordinates or radius" }, 400);
       }
 
+      const startedAt = Date.now();
       const dist = Math.min(250, Math.max(1, Math.round(rawDist)));
       const latStr = lat.toFixed(2);
       const lonStr = lon.toFixed(2);
       const memKey = `${latStr}/${lonStr}/${dist}`;
-      const timeoutMs = dist >= LARGE_RADIUS_NM ? UPSTREAM_TIMEOUT_LARGE_MS : UPSTREAM_TIMEOUT_MS;
+      const timeoutMs = Math.min(RESPONSE_BUDGET_MS - 800, dist >= LARGE_RADIUS_NM ? UPSTREAM_TIMEOUT_LARGE_MS : UPSTREAM_TIMEOUT_MS);
 
       const feeds = [
         { name: "adsb.lol", url: `https://api.adsb.lol/v2/point/${latStr}/${lonStr}/${dist}` },
@@ -585,8 +591,9 @@ async function handleRequest(request, env, ctx) {
       const errors = raced.errors;
 
       // Every community feed failed: try OpenSky before falling back to old data.
-      if (!raced.res && OPENSKY_ENABLED) {
-        const os = await fetchOpenSkyCircle(lat, lon, dist, env);
+      const timeLeft = RESPONSE_BUDGET_MS - (Date.now() - startedAt);
+      if (!raced.res && OPENSKY_ENABLED && timeLeft >= OPENSKY_MIN_TIME_MS) {
+        const os = await fetchOpenSkyCircle(lat, lon, dist, env, timeLeft - 200);
         if (os.ok) {
           raced = { feedNames: ["opensky"], res: { now: os.now, ac: os.ac }, errors };
         } else {
@@ -802,7 +809,7 @@ function openskyToReadsb(sv, nowSec) {
   return out;
 }
 
-async function fetchOpenSkyCircle(lat, lon, distNm, env) {
+async function fetchOpenSkyCircle(lat, lon, distNm, env, timeoutMs = UPSTREAM_TIMEOUT_LARGE_MS) {
   const now = Date.now();
   if (now < openskyCooldownUntil) return { ok: false, error: openskyLastError || "cooldown" };
   if (now - openskyLastCall < OPENSKY_MIN_GAP_MS) return { ok: false, error: "waiting (OpenSky allowance)" };
@@ -815,7 +822,7 @@ async function fetchOpenSkyCircle(lat, lon, distNm, env) {
     lomin: (lon - dLon).toFixed(3), lomax: (lon + dLon).toFixed(3)
   });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_LARGE_MS);
+  const timer = setTimeout(() => controller.abort(), Math.max(500, timeoutMs));
   try {
     const res = await fetch(`https://opensky-network.org/api/states/all?${q}`, {
       headers: { ...UPSTREAM_HEADERS, ...(await openskyAuthHeader(env)) },

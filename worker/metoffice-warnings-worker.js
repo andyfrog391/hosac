@@ -30,7 +30,9 @@ function allowedOrigin(request, env) {
 	if (list.length === 0) return { ok: true, value: "*" };
 
 	const origin = request.headers.get("Origin");
-	if (!origin) return { ok: true, value: list[0] }; // direct visit / curl
+	// No Origin means a request from outside a web page (curl, a script): refuse it, so nobody
+	// else can use up your Met Office API allowance.
+	if (!origin) return { ok: false, value: list[0] };
 	if (list.includes(origin)) return { ok: true, value: origin };
 	return { ok: false, value: list[0] };
 }

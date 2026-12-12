@@ -1,4 +1,4 @@
-// HOSAC rail departures worker (hosac-rail) v1.2
+// HOSAC rail departures worker (hosac-rail) v1.3
 // Returns a small, tidy JSON departure board for one station: times, delays, platforms,
 // cancellations, number of coaches and calling points. Two possible sources, either or both:
 //   - National Rail live departure boards (Darwin, via the Rail Data Marketplace): preferred
@@ -22,7 +22,7 @@ const DEFAULT_LDB_URL =
 const CACHE_TTL_MS = 30 * 1000; // boards change minute by minute; 30 s is plenty
 const STALE_TTL_MS = 10 * 60 * 1000; // serve an older copy if National Rail blips
 const UPSTREAM_TIMEOUT_MS = 8000;
-const VERSION = "1.2";
+const VERSION = "1.3";
 
 // In-memory cache per station (the Cache API does nothing on *.workers.dev addresses).
 const mem = new Map(); // key -> { body, savedAt }
@@ -354,12 +354,42 @@ async function loadRttCalling(serviceId, crs, env) {
 async function loadAnyBoard(crs, rows, env) {
 	if (env.RDM_LDB_KEY) {
 		try {
-			return { source: "nr", ...(await loadBoard(crs, rows, env)) };
+			const board = { source: "nr", ...(await loadBoard(crs, rows, env)) };
+			if (env.RTT_TOKEN) await fillCoachesFromRtt(board, crs, env);
+			return board;
 		} catch (err) {
 			if (!env.RTT_TOKEN) throw err;
 		}
 	}
 	return loadRttBoard(crs, rows, env);
+}
+
+// Some train companies don't send National Rail the number of coaches. Realtime Trains often has it,
+// so for trains with no count we borrow Realtime Trains' figure, matched on departure time and
+// destination. Its board is reused for 2 minutes (RTT_BOARD_TTL_MS), well inside the free allowance.
+const placeWord = (s) => String(s || "").toLowerCase().replace(/[^a-z ]/g, " ").trim().split(/\s+/)[0] || "";
+async function fillCoachesFromRtt(board, crs, env) {
+	const missing = (board.services || []).filter((s) => !s.coaches && s.std);
+	if (!missing.length) return;
+	try {
+		const r = await cachedJson(`rttfill:${crs}`, RTT_BOARD_TTL_MS, () => loadRttBoard(crs, 20, env));
+		const rtt = JSON.parse(r.body);
+		let filled = 0;
+		for (const s of missing) {
+			const want = placeWord(s.destination);
+			const sameTime = (rtt.services || []).filter((t) => t.std === s.std && t.coaches);
+			// Same time and destination; or, if only one train leaves at that minute, that one.
+			const hit = sameTime.find((t) => want && placeWord(t.destination) === want) || (sameTime.length === 1 ? sameTime[0] : null);
+			if (hit) {
+				s.coaches = hit.coaches;
+				s.coachesFrom = "rtt";
+				filled++;
+			}
+		}
+		if (filled) board.coachesFilledFromRtt = filled;
+	} catch (_) {
+		// Realtime Trains unavailable: show the National Rail board as it is.
+	}
 }
 
 async function cachedJson(key, ttl, loader) {

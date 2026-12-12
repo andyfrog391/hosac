@@ -18,7 +18,39 @@ const UPSTREAM_TIMEOUT_MS = 6000;
 // so without these every poll (the page asks every 60 s, and again on each
 // GPS update) would cost two Met Office API calls.
 let memGood = null; // { text, savedAt, atomUrl, kind }
-let inflight = null; // shared promise so simultaneous requests make one upstream call
+const inflight = new Map(); // shared fetches so simultaneous requests make one upstream call
+
+// A fetch shared between simultaneous requests. Workers ties a promise to the request that
+// started it: if that request is cancelled (the tablet closes the connection), the promise can
+// never finish, and anyone else waiting on it gets an exception. So: never wait on a shared
+// fetch older than SHARED_MAX_MS, and if the shared one died with its request, fetch afresh.
+const SHARED_MAX_MS = 20000;
+function isCrossRequestError(err) {
+	const m = String((err && err.message) || err || "");
+	return /since ended|never settle|different request/i.test(m);
+}
+async function runShared(map, key, loader) {
+	let entry = map.get(key);
+	if (entry && Date.now() - entry.at > SHARED_MAX_MS) {
+		map.delete(key);
+		entry = null;
+	}
+	if (!entry) {
+		const p = Promise.resolve().then(loader);
+		entry = { p, at: Date.now() };
+		const mine = entry;
+		const clear = () => { if (map.get(key) === mine) map.delete(key); };
+		p.then(clear, clear);
+		return p;
+	}
+	try {
+		return await entry.p;
+	} catch (err) {
+		if (!isCrossRequestError(err)) throw err;
+		if (map.get(key) === entry) map.delete(key);
+		return loader();
+	}
+}
 
 function allowedOrigin(request, env) {
 	// Optional lock-down: set ALLOWED_ORIGINS (comma separated) as a Worker
@@ -258,12 +290,13 @@ export default {
 		}
 
 		// 3) Go to the Met Office, sharing one call between simultaneous requests
-		if (!inflight) {
-			inflight = fetchWarningsUpstream(apiKey, atomUrl).finally(() => {
-				inflight = null;
-			});
+		let result;
+		try {
+			result = await runShared(inflight, atomUrl, () => fetchWarningsUpstream(apiKey, atomUrl));
+		} catch (err) {
+			console.error(JSON.stringify({ hosac: "metoffice-fetch-error", error: String((err && err.message) || err) }));
+			result = { ok: false, status: 502, error: { error: "Met Office fetch failed" } };
 		}
-		const result = await inflight;
 
 		if (result.ok) {
 			memGood = { text: result.text, savedAt: Date.now(), atomUrl, kind: result.kind };

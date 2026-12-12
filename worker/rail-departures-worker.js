@@ -26,7 +26,39 @@ const VERSION = "1.4";
 
 // In-memory cache per station (the Cache API does nothing on *.workers.dev addresses).
 const mem = new Map(); // key -> { body, savedAt }
-const inflight = new Map(); // key -> promise
+const inflight = new Map(); // key -> { p, at }
+
+// A fetch shared between simultaneous requests. Workers ties a promise to the request that
+// started it: if that request is cancelled (the tablet closes the connection), the promise can
+// never finish, and anyone else waiting on it gets an exception. So: never wait on a shared
+// fetch older than SHARED_MAX_MS, and if the shared one died with its request, fetch afresh.
+const SHARED_MAX_MS = 20000;
+function isCrossRequestError(err) {
+	const m = String((err && err.message) || err || "");
+	return /since ended|never settle|different request/i.test(m);
+}
+async function runShared(map, key, loader) {
+	let entry = map.get(key);
+	if (entry && Date.now() - entry.at > SHARED_MAX_MS) {
+		map.delete(key);
+		entry = null;
+	}
+	if (!entry) {
+		const p = Promise.resolve().then(loader);
+		entry = { p, at: Date.now() };
+		const mine = entry;
+		const clear = () => { if (map.get(key) === mine) map.delete(key); };
+		p.then(clear, clear);
+		return p;
+	}
+	try {
+		return await entry.p;
+	} catch (err) {
+		if (!isCrossRequestError(err)) throw err;
+		if (map.get(key) === entry) map.delete(key);
+		return loader();
+	}
+}
 
 function allowedOrigin(request, env) {
 	const list = (env.ALLOWED_ORIGINS || "")
@@ -399,12 +431,7 @@ async function cachedJson(key, ttl, loader) {
 	const cached = mem.get(key);
 	if (cached && now - cached.savedAt < ttl) return { body: cached.body, cache: "HIT" };
 	try {
-		let p = inflight.get(key);
-		if (!p) {
-			p = loader().finally(() => inflight.delete(key));
-			inflight.set(key, p);
-		}
-		const body = JSON.stringify(await p);
+		const body = JSON.stringify(await runShared(inflight, key, loader));
 		mem.set(key, { body, savedAt: Date.now() });
 		if (mem.size > 200) mem.delete(mem.keys().next().value); // keep memory small
 		return { body, cache: "MISS" };

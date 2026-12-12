@@ -588,6 +588,8 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
 .health-card--live { border-left: 4px solid var(--state-live); }
 .health-card--cached { border-left: 4px solid var(--state-cached); }
 .health-card--offline { border-left: 4px solid var(--state-offline); }
+.health-card--idle { border-left: 4px solid rgba(148, 163, 184, 0.5); opacity: 0.8; }
+.status-pill--idle { background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); }
 
 .health-card__top {
   display: flex;

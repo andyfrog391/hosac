@@ -40,6 +40,38 @@ const ALLOW_LOCAL_TESTING = true;
 const cache = new Map(); // key -> { at, value }
 const inflight = new Map();
 
+// A fetch shared between simultaneous requests. Workers ties a promise to the request that
+// started it: if that request is cancelled (the tablet closes the connection), the promise can
+// never finish, and anyone else waiting on it gets an exception. So: never wait on a shared
+// fetch older than SHARED_MAX_MS, and if the shared one died with its request, fetch afresh.
+const SHARED_MAX_MS = 20000;
+function isCrossRequestError(err) {
+  const m = String((err && err.message) || err || "");
+  return /since ended|never settle|different request/i.test(m);
+}
+async function runShared(map, key, loader) {
+  let entry = map.get(key);
+  if (entry && Date.now() - entry.at > SHARED_MAX_MS) {
+    map.delete(key);
+    entry = null;
+  }
+  if (!entry) {
+    const p = Promise.resolve().then(loader);
+    entry = { p, at: Date.now() };
+    const mine = entry;
+    const clear = () => { if (map.get(key) === mine) map.delete(key); };
+    p.then(clear, clear);
+    return p;
+  }
+  try {
+    return await entry.p;
+  } catch (err) {
+    if (!isCrossRequestError(err)) throw err;
+    if (map.get(key) === entry) map.delete(key);
+    return loader();
+  }
+}
+
 function originOk(origin) {
   if (!origin) return false;
   if (ALLOWED_ORIGINS.has(origin)) return true;
@@ -86,14 +118,12 @@ async function cached(key, ttl, loader) {
   const now = Date.now();
   const c = cache.get(key);
   if (c && now - c.at < ttl) return { value: c.value, age: now - c.at };
-  if (!inflight.has(key)) {
-    inflight.set(key, loader().then((value) => {
-      cache.set(key, { at: Date.now(), value });
-      return value;
-    }).finally(() => inflight.delete(key)));
-  }
   try {
-    const value = await inflight.get(key);
+    const value = await runShared(inflight, key, async () => {
+      const v = await loader();
+      cache.set(key, { at: Date.now(), value: v });
+      return v;
+    });
     return { value, age: 0 };
   } catch (err) {
     console.warn(JSON.stringify({ hosac: "aurora-source-failed", source: key, error: String(err && err.message || err) }));

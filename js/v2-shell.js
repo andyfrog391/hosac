@@ -132,13 +132,18 @@
       flood: { status: "cached", detail: "Awaiting EA feed", updatedAt: null },
       metOffice: { status: "cached", detail: "Awaiting warnings", updatedAt: null },
       aircraft: { status: "cached", detail: "Awaiting ADS-B", updatedAt: null },
-      worker: { status: "cached", detail: "Awaiting worker", updatedAt: null }
+      weather: { status: "cached", detail: "Awaiting weather", updatedAt: null },
+      radar: { status: "cached", detail: "Awaiting radar", updatedAt: null },
+      aurora: { status: "cached", detail: "Awaiting aurora data", updatedAt: null },
+      satellites: { status: "idle", detail: "Loads with Live Sky", updatedAt: null },
+      rail: { status: "idle", detail: "Loads when the Transport board is open", updatedAt: null }
     };
     try {
       const raw = localStorage.getItem(HEALTH_KEY);
       if (!raw) return base;
       const parsed = JSON.parse(raw);
       Object.keys(base).forEach((k) => {
+        if (base[k].status === "idle") return; // only loads on demand: start fresh each time
         if (parsed[k]) base[k] = Object.assign({}, base[k], parsed[k]);
       });
     } catch (_) {}
@@ -171,7 +176,10 @@
   const HEALTH_LABELS = {
     gps: "GPS / Location",
     aircraft: "Aircraft Feed (ADS-B)",
-    worker: "Cloudflare Worker",
+    rail: "Rail Departures",
+    aurora: "Aurora (AuroraWatch UK / NOAA)",
+    satellites: "Satellite Data (CelesTrak)",
+    radar: "Rain Radar",
     flood: "Flood Feed (EA)",
     metOffice: "Met Office Warnings",
     weather: "Weather Feed",
@@ -197,7 +205,7 @@
   }
 
   function normaliseStatus(s) {
-    return s === "live" || s === "offline" ? s : "cached";
+    return s === "live" || s === "offline" || s === "idle" ? s : "cached";
   }
 
   function isHealthScreenVisible() {
@@ -210,7 +218,7 @@
     if (!grid) return;
     grid.innerHTML = Object.entries(state.feeds).map(([key, info]) => {
       const st = normaliseStatus(info && info.status);
-      const pill = st === "live" ? "live" : st === "offline" ? "err" : "warn";
+      const pill = st === "live" ? "live" : st === "offline" ? "err" : st === "idle" ? "idle" : "warn";
       const detail = (info && info.detail) || "";
       const when = info && info.updatedAt ? new Date(info.updatedAt).toLocaleTimeString() : "—";
       return `
@@ -234,6 +242,7 @@
     let offline = 0;
     Object.values(state.feeds).forEach((info) => {
       const st = normaliseStatus(info && info.status);
+      if (st === "idle") return; // not in use right now: doesn't count either way
       if (st === "live") live += 1;
       else if (st === "offline") offline += 1;
       else cached += 1;

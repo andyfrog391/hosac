@@ -208,6 +208,7 @@
     paintBoard();
   }
 
+  const fh = (k, st, d) => { try { if (window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth) window.HOSAC_V2.updateFeedHealth(k, st, d); } catch (_) {} };
   async function loadBoard() {
     if (!root || !document.body.contains(root)) return stop();
     if (loading) return;
@@ -232,12 +233,15 @@
         expanded = idx >= 0 ? idx : null;
         lastBoard = data;
         lastError = null;
+        fh("rail", "live", `${crs}: ${(data.services || []).length} trains${data.coachesFilledFromRtt ? ` · ${data.coachesFilledFromRtt} coach counts from Realtime Trains` : ""}`);
       } else {
         lastError = (data && data.error) || `http-${res.status}`;
+        fh("rail", lastBoard ? "cached" : "offline", `${crs}: ${lastError}`);
       }
     } catch (_) {
       // Worker not deployed yet (or offline): fetch fails outright.
       if (!lastBoard) lastError = "unreachable";
+      fh("rail", lastBoard ? "cached" : "offline", `${crs}: Worker unreachable`);
     } finally {
       loading = false;
     }

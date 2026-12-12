@@ -109,6 +109,7 @@
     }
   }
 
+  const fh = (k, st, d) => { try { if (window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth) window.HOSAC_V2.updateFeedHealth(k, st, d); } catch (_) {} };
   async function poll() {
     clearTimeout(timer);
     const c = coords();
@@ -120,9 +121,12 @@
       data = j;
       fetchedAt = Date.now();
       lastError = null;
+      const errs = j.errors || [];
+      fh("aurora", errs.length >= 3 ? "cached" : "live", errs.length ? `${5 - errs.length}/5 sources answered (${errs.map((e) => e.split(":")[0]).join(", ")} failed)` : "All 5 sources answered");
       timer = setTimeout(poll, POLL_MS);
     } catch (err) {
       lastError = String(err && err.message || err);
+      fh("aurora", data ? "cached" : "offline", `Worker: ${lastError}${data ? " · showing last good data" : ""}`);
       timer = setTimeout(poll, data ? POLL_MS : RETRY_MS);
     }
     publish();
@@ -133,5 +137,6 @@
   // Darkness and cloud change between polls, so re-judge every minute.
   setInterval(publish, 60 * 1000);
   window.addEventListener("hosac:location-updated", () => setTimeout(poll, 2000));
+  window.addEventListener("hosac:refresh-all", () => poll());
   setTimeout(poll, 3000);
 })();

@@ -1383,11 +1383,10 @@
 
       if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
         window.HOSAC_V2.updateFeedHealth("metOffice", "live", `${metOfficeAlerts.length} warning(s) for ${placeLabel}`);
-        window.HOSAC_V2.updateFeedHealth("worker", "live", "Met Office Worker OK");
       }
     } catch (err) {
       if (window.HOSAC_V2 && typeof window.HOSAC_V2.updateFeedHealth === "function") {
-        window.HOSAC_V2.updateFeedHealth("metOffice", "offline", err.message || "Met Office feed error");
+        window.HOSAC_V2.updateFeedHealth("metOffice", "offline", `Worker: ${err.message || "feed error"}`);
       }
     }
 

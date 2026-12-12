@@ -322,12 +322,18 @@
     return out;
   }
 
+  function satHealth(st, d) {
+    try { if (window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth) window.HOSAC_V2.updateFeedHealth("satellites", st, d); } catch (_) {}
+  }
   async function loadTles(force) {
     if (!S || tleLoading) return;
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem(TLE_KEY) || "null"); } catch (_) {}
     if (!baseSats.length && cached && cached.text) { baseSats = parseTles(cached.text); mergeSats(); tleLoadedAt = cached.at || 0; satAt = 0; dirty = true; }
-    if (!force && cached && cached.text && Date.now() - cached.at < TLE_MAX_AGE_MS) return;
+    if (!force && cached && cached.text && Date.now() - cached.at < TLE_MAX_AGE_MS) {
+      satHealth("live", `${baseSats.length} satellites, data ${Math.round((Date.now() - cached.at) / 3600e3)} h old (refreshes every ${Math.round(TLE_MAX_AGE_MS / 3600e3)} h)`);
+      return;
+    }
     if (!force && Date.now() - tleTriedAt < 30 * 60e3) return; // failed recently: don't hammer CelesTrak
     tleTriedAt = Date.now();
     tleLoading = true;
@@ -344,8 +350,10 @@
       passesById.clear();
       satAt = 0;
       dirty = true;
+      satHealth("live", `${parsed.length} satellites, downloaded just now`);
     } catch (err) {
       console.warn("Live Sky: satellite data download failed, using saved copy", err);
+      satHealth(baseSats.length ? "cached" : "offline", `Download failed (${err && err.message || err})${baseSats.length ? ` · using saved copy from ${Math.round((Date.now() - tleLoadedAt) / 3600e3)} h ago` : ""}`);
     } finally {
       tleLoading = false;
     }

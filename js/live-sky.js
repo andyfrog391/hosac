@@ -115,6 +115,12 @@
     snr: "Supernova remnant", pos: "Star group / asterism"
   };
   const starName = (i) => (DATA.names[i] ? DATA.names[i][0] : null);
+  // Greek-letter / Flamsteed designation for stars with no proper name, e.g. "β Cas" or "61 Cyg".
+  const DESIG = DATA.desig || {};
+  const starDesig = (i) => (DESIG[i] ? `${DESIG[i][0]} ${DESIG[i][1]}` : null);
+  const GREEK = { "α": "Alpha", "β": "Beta", "γ": "Gamma", "δ": "Delta", "ε": "Epsilon", "ζ": "Zeta", "η": "Eta", "θ": "Theta", "ι": "Iota", "κ": "Kappa", "λ": "Lambda", "μ": "Mu",
+    "ν": "Nu", "ξ": "Xi", "ο": "Omicron", "π": "Pi", "ρ": "Rho", "σ": "Sigma", "τ": "Tau", "υ": "Upsilon", "φ": "Phi", "χ": "Chi", "ψ": "Psi", "ω": "Omega" };
+  const greekWord = (g) => String(g).replace(/[α-ω]/g, (c) => GREEK[c] || c);
 
   // What the eye can realistically see from a UK garden vs. through a small telescope.
   const VIS = {
@@ -1350,6 +1356,9 @@
     const limit = prefs.allStars ? baseLimit : baseLimit - skyLimitPenalty() * (prefs.vis === "scope" ? 0.7 : 1);
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
+    const labelLimit = fov > 95 ? 2.6 : fov > 75 ? 3.1 : fov > 55 ? 3.6 : fov > 30 ? 4.3 : 5.2;
+    const desigLimit = fov > 75 ? 2.4 : labelLimit; // Greek-letter names only for the brighter ones when wide
+    const labelBoxes = [];
     for (let i = 0; i < starCount; i++) {
       const mag = starMag[i];
       if (mag > baseLimit) break; // catalogue is sorted brightest first
@@ -1358,19 +1367,27 @@
       const p = project(v);
       if (!p || p[0] < -5 || p[0] > cssW + 5 || p[1] < -5 || p[1] > cssH + 5) continue;
       const name = starName(i);
+      const label = name || starDesig(i);
       const eff = mag + extinction(v[2]);
       const fade = clamp01((limit - eff) / 1.0 + 0.15);
       if (fade <= 0) {
         // Washed out: still tappable if it's a named star, but not drawn.
-        if (name) hitTargets.push({ x: p[0], y: p[1], r: 10, prio: 1, kind: "star", key: i });
+        if (label) hitTargets.push({ x: p[0], y: p[1], r: 10, prio: 1, kind: "star", key: i });
         continue;
       }
       const r = drawPointLight(p[0], p[1], eff, starColor[i], zoomS, fade);
-      if (name || mag < 3.5) hitTargets.push({ x: p[0], y: p[1], r: Math.max(10, r + 6), prio: 1, kind: "star", key: i });
-      if (name && prefs.labels && (mag <= 1.6 || (fov < 55 && mag <= 3.0) || (fov < 30 && mag <= 4.0))) {
-        ctx.font = "500 11px system-ui, sans-serif";
-        ctx.fillStyle = "rgba(226, 232, 240, 0.7)";
-        ctx.fillText(name, p[0] + r + 4, p[1]);
+      if (label || mag < 3.5) hitTargets.push({ x: p[0], y: p[1], r: Math.max(10, r + 6), prio: 1, kind: "star", key: i });
+      // Labels: more as you zoom in. Brightest first (catalogue order), skipping any that would
+      // overlap a label already drawn, so a wide view doesn't turn into a wall of text.
+      if (label && prefs.labels && fade > 0.35 && mag <= labelLimit && (name || mag <= desigLimit)) {
+        ctx.font = name ? "500 11px system-ui, sans-serif" : "400 10px system-ui, sans-serif";
+        const w = ctx.measureText(label).width;
+        const box = [p[0] + r + 3, p[1] - 7, p[0] + r + 5 + w, p[1] + 7];
+        if (!labelBoxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) {
+          labelBoxes.push(box);
+          ctx.fillStyle = name ? "rgba(226, 232, 240, 0.72)" : "rgba(203, 213, 225, 0.5)";
+          ctx.fillText(label, p[0] + r + 4, p[1]);
+        }
       }
     }
   }
@@ -2795,10 +2812,12 @@
       const n = DATA.names[i];
       const ra = DATA.stars[i * 4], dec = DATA.stars[i * 4 + 1];
       const con = (n && n[2]) || constellationAt(ra, dec);
+      const dz = !n && DESIG[i] ? DESIG[i] : null;
+      const gen = consByAbbr[dz ? dz[1] : con] ? consByAbbr[dz ? dz[1] : con].gen : null;
       const desig = n && n[1] && consByAbbr[con] ? `${n[1]} ${consByAbbr[con].gen}` : null;
-      const name = n ? n[0] : "Star";
-      html = titleHtml(esc(name), desig ? esc(desig) : (n ? null : "Unnamed star"))
-        + (n ? wikiBlock([`${name} (star)`, name], null) : "")
+      const name = n ? n[0] : dz && gen ? `${dz[0]} ${gen}` : "Star";
+      html = titleHtml(esc(name), desig ? esc(desig) : (n ? null : dz ? "No proper name: its letter or number in the constellation" : "Unnamed star"))
+        + (n ? wikiBlock([`${name} (star)`, name], null) : dz && gen ? wikiBlock([`${greekWord(dz[0])} ${gen}`], null) : "")
         ; dyn = factRow("Where now", dirText(d.az, d.alt))
         + factRow("Brightness", `mag ${starMag[i].toFixed(1)}${starMag[i] < 1.5 ? " (one of the brightest)" : ""}`)
         + factRow("Colour", esc(starColourText(DATA.stars[i * 4 + 3])))

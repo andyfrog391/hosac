@@ -1,0 +1,13 @@
+# Cloudflare deploy settings for the "hosac-aurora" Worker.
+# For deploying aurora-worker.js with Wrangler by hand (npx wrangler deploy --config this-file). HOSAC normally deploys through the Cloudflare API.
+name = "hosac-aurora"
+main = "aurora-worker.js"
+compatibility_date = "2026-12-12"
+workers_dev = true
+
+# Keep the variables set in the Cloudflare dashboard (e.g. ALLOWED_ORIGINS).
+# Secrets such as API keys are never touched by a deploy.
+keep_vars = true
+
+[observability]
+enabled = true

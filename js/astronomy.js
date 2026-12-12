@@ -83,62 +83,16 @@
   }
 
   // Green = visible/strong chance, Amber = possible/low horizon, Red = not visible/unlikely
-  function getAuroraVisibility(now = new Date()) {
-    const { lat, lon, name } = getDeviceCoords();
-    const absLat = Math.abs(lat);
-    const hour = now.getHours();
-    const isNightHours = hour >= 17 || hour <= 6;
-    const ws = window.hosacWeatherSummary || {};
-    const cloudCover = typeof ws.cloudCover === "number" ? ws.cloudCover : null;
-    const isRaining = ws.rainState === "ACTIVE";
-
-    let score = 12;
-    if (absLat >= 58) score = 78;
-    else if (absLat >= 54.5) score = 56;
-    else if (absLat >= 51.2) score = 38;
-    else if (absLat >= 47.0) score = 20;
-    else score = 8;
-
-    if (!isNightHours) score = Math.max(4, Math.round(score * 0.25));
-    if (isRaining) score = Math.max(4, Math.round(score * 0.2));
-    else if (cloudCover !== null) {
-      const clearFactor = Math.max(0.2, 1 - (cloudCover / 100) * 0.75);
-      score = Math.round(score * clearFactor);
-    }
-
-    let state = "red";
-    let label = "Not Visible Tonight";
-    let color = "#ef4444";
-    let bg = "rgba(239, 68, 68, 0.16)";
-    let border = "rgba(239, 68, 68, 0.6)";
-
-    if (score >= 52) {
-      state = "green";
-      label = "Visible Chance Tonight";
-      color = "#22c55e";
-      bg = "rgba(34, 197, 94, 0.16)";
-      border = "rgba(34, 197, 94, 0.65)";
-    } else if (score >= 28) {
-      state = "amber";
-      label = "Possible / Low Horizon";
-      color = "#f59e0b";
-      bg = "rgba(245, 158, 11, 0.16)";
-      border = "rgba(245, 158, 11, 0.65)";
-    }
-
-    const direction = lat >= 0
-      ? "Look North to North-North-West (345°–015°), low above horizon (5°–25°)."
-      : "Look South to South-South-East (165°–195°), low above horizon (5°–25°).";
-    const windowText = isNightHours
-      ? "Night window active now (21:00–02:00 darkest)."
-      : "Wait until full darkness after dusk.";
-    const skyText = isRaining
-      ? "Rain/cloud currently obstructing view."
-      : cloudCover !== null
-        ? `Cloud cover ~${Math.round(cloudCover)}%.`
-        : "Find a dark spot away from streetlights with a clear northern horizon.";
-
-    return { score, state, label, color, bg, border, direction, windowText, skyText, name, lat, lon };
+  // Aurora status for the tab and its button colour, from aurora.js (real AuroraWatch UK + NOAA data,
+  // with darkness and cloud). Colours: green = likely visible, amber = possible, red = not tonight.
+  function getAuroraVisibility() {
+    const a = window.HOSAC_aurora || { state: "unknown", headline: "Checking aurora conditions…" };
+    const look = { likely: ["#22c55e", "rgba(34, 197, 94, 0.16)", "rgba(34, 197, 94, 0.65)"],
+      possible: ["#f59e0b", "rgba(245, 158, 11, 0.16)", "rgba(245, 158, 11, 0.65)"] };
+    const [color, bg, border] = look[a.state] || (a.state === "unknown"
+      ? ["#94a3b8", "rgba(148, 163, 184, 0.12)", "rgba(148, 163, 184, 0.45)"]
+      : ["#ef4444", "rgba(239, 68, 68, 0.16)", "rgba(239, 68, 68, 0.6)"]);
+    return { a, label: a.headline, color, bg, border };
   }
 
   function applyAuroraButtonTint() {
@@ -391,40 +345,57 @@
   function renderAuroraAlertStage() {
     const host = document.getElementById("astro-aurora-host");
     if (!host) return;
+    const info = getAuroraVisibility();
+    const a = info.a;
+    const lv = a.levelInfo;
+    const LV = (window.HOSACAurora && window.HOSACAurora.LEVELS) || {};
+    const row = (k, v) => v == null || v === "" ? "" : `<div style="display:flex;gap:10px;margin:3px 0;"><span style="color:#94a3b8;min-width:150px;">${esc(k)}</span><span style="color:#e2e8f0;">${v}</span></div>`;
+    const when = (iso) => { const t = Date.parse(String(iso || "").replace(/(\d{2})(\d{2})(\d{2})\+0000$/, "$1:$2:$3Z")); return Number.isFinite(t) ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null; };
 
-    const info = getAuroraVisibility(new Date());
+    // Last 24 h of AuroraWatch UK activity as a little bar chart, coloured by alert level.
+    const hist = a.activityHistory || [];
+    const max = Math.max(60, ...hist.map((h) => h.nT || 0), (a.thresholds && a.thresholds.red) || 0);
+    const bars = hist.length ? `<div style="display:flex;align-items:flex-end;gap:2px;height:70px;margin-top:6px;">${hist.map((h) => {
+      const c = (LV[h.status] || {}).color || "#22c55e";
+      const pct = Math.max(3, Math.round((h.nT / max) * 100));
+      return `<div title="${esc(when(h.t) || "")} · ${esc(h.nT)} nT · ${esc(h.status)}" style="flex:1;height:${pct}%;background:${c};border-radius:2px 2px 0 0;opacity:.9;"></div>`;
+    }).join("")}</div><div style="display:flex;justify-content:space-between;font-size:10px;color:#64748b;"><span>24 h ago</span><span>now</span></div>` : "";
+
+    const dark = a.sunAlt == null ? null : a.sunAlt < -12 ? "Dark" : a.sunAlt < -6 ? "Twilight (getting dark)" : "Daylight";
     host.innerHTML = `
-      <button
-        type="button"
-        id="astro-aurora-alert-btn"
-        aria-expanded="${auroraAlertExpanded ? "true" : "false"}"
-        style="width:100%;text-align:left;padding:14px 16px;border-radius:10px;background:${info.bg};border:1.5px solid ${info.border};color:#f8fafc;cursor:pointer;"
-      >
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <span style="width:12px;height:12px;border-radius:999px;background:${info.color};display:inline-block;"></span>
-            <span style="font-size:14px;font-weight:700;color:${info.color};">${esc(info.label)}</span>
-          </div>
-          <span style="font-size:12px;font-weight:700;color:#e2e8f0;">${auroraAlertExpanded ? "Hide directions ▲" : "Click for directions ▼"}</span>
+      <div style="padding:14px 16px;border-radius:10px;background:${info.bg};border:1.5px solid ${info.border};color:#f8fafc;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="width:12px;height:12px;border-radius:999px;background:${info.color};display:inline-block;"></span>
+          <span style="font-size:16px;font-weight:800;color:${info.color};">${esc(info.label)}</span>
         </div>
-        ${auroraAlertExpanded ? `
-          <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(148,163,184,0.22);font-size:12px;color:#e2e8f0;line-height:1.5;">
-            <div><strong>Direction:</strong> ${esc(info.direction)}</div>
-            <div style="margin-top:4px;"><strong>Window:</strong> ${esc(info.windowText)}</div>
-            <div style="margin-top:4px;color:#cbd5e1;"><strong>Conditions:</strong> ${esc(info.skyText)}</div>
-          </div>
-        ` : ""}
-      </button>
-    `;
+        ${a.alertWorthy ? `<div style="margin-top:6px;font-size:13px;color:#e2e8f0;"><strong>${esc(a.lookText)}.</strong> Live Sky shows the direction; a phone camera often picks up aurora the eye can't.</div>` : ""}
+      </div>
 
-    const btn = document.getElementById("astro-aurora-alert-btn");
-    if (btn) {
-      btn.addEventListener("click", () => {
-        auroraAlertExpanded = !auroraAlertExpanded;
-        renderAuroraAlertStage();
-      });
-    }
+      <div style="margin-top:12px;padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.6);border:1px solid rgba(148,163,184,0.25);font-size:12.5px;line-height:1.45;">
+        <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">AuroraWatch UK alert</div>
+        ${lv ? `<div style="display:flex;align-items:center;gap:8px;"><span style="width:14px;height:14px;border-radius:3px;background:${lv.color};display:inline-block;"></span><strong style="color:${lv.color};">${esc(lv.label)}</strong><span style="color:#cbd5e1;">${esc(lv.meaning)}</span></div>` : `<div style="color:#94a3b8;">${a.error ? "Couldn't reach the aurora data just now." : "Loading…"}</div>`}
+        ${bars}
+        <div style="margin-top:6px;font-size:11px;color:#94a3b8;">Alert status generated by <a href="https://aurorawatch.lancs.ac.uk/" target="_blank" rel="noopener" style="color:#93c5fd;">AuroraWatch UK</a> (Lancaster University) from UK magnetometer readings.</div>
+      </div>
+
+      <div style="margin-top:12px;padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.6);border:1px solid rgba(148,163,184,0.25);font-size:12.5px;line-height:1.45;">
+        <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">For ${esc(a.place || "your location")}</div>
+        ${row("NOAA chance overhead", a.ovHere != null ? `${Math.round(a.ovHere)}%` : null)}
+        ${row("NOAA chance to your north", a.ovNorth != null ? `${Math.round(a.ovNorth)}% <span style="color:#94a3b8;">(the low northern sky)</span>` : null)}
+        ${row("Kp index now", a.kpNow != null ? `${a.kpNow.toFixed(1)} <span style="color:#94a3b8;">(about 7+ needed for southern England)</span>` : null)}
+        ${row("Highest Kp, next 12 h", a.kpMax != null ? a.kpMax.toFixed(1) : null)}
+        ${row("Sky", dark)}
+        ${row("Cloud cover", a.cloud != null ? `${Math.round(a.cloud)}%${a.raining ? " · raining" : ""}` : null)}
+        ${row("Updated", a.fetchedAt ? new Date(a.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null)}
+        <div style="margin-top:6px;font-size:11px;color:#94a3b8;">Forecast: NOAA Space Weather Prediction Center (OVATION model, next ~30 min; Kp index). HOSAC alerts you when it could be seen from here: dark, not overcast, and strong enough activity.</div>
+      </div>
+    `;
   }
+
+  window.addEventListener("hosac:aurora", () => {
+    applyAuroraButtonTint();
+    if (activeAstroMode === "aurora") renderAuroraAlertStage();
+  });
 
   function syncStageVisibility() {
     const satHost = document.getElementById("astro-sattrack-host");

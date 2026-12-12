@@ -1663,6 +1663,70 @@
     ctx.stroke();
   }
 
+  // Aurora (aurora.js says it could be seen from here): a green glow along the low northern sky,
+  // and if that part of the sky is off screen, an arrow at the edge saying where to look.
+  function drawAurora() {
+    const a = window.HOSAC_aurora;
+    if (!a || !a.alertWorthy || clock.speed !== 1) return;
+    const strong = a.state === "likely";
+    const c0 = a.lookAz;
+    ctx.save();
+    let anyOnScreen = false;
+    const step = 3;
+    for (let d = -70; d < 70; d += step) {
+      const az1 = c0 + d, az2 = c0 + d + step;
+      const fade = Math.cos((d + step / 2) / 70 * Math.PI / 2); // strongest straight north
+      const top = strong ? 28 : 18;
+      const p1 = project(enuFromAzAlt(az1, 0)), p2 = project(enuFromAzAlt(az2, 0));
+      const q1 = project(enuFromAzAlt(az1, top)), q2 = project(enuFromAzAlt(az2, top));
+      if (!p1 || !p2 || !q1 || !q2) continue;
+      const on = [p1, p2, q1, q2].some((p) => p[0] >= 0 && p[0] <= cssW && p[1] >= 0 && p[1] <= cssH);
+      if (!on) continue;
+      anyOnScreen = true;
+      const g = ctx.createLinearGradient((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2, (q1[0] + q2[0]) / 2, (q1[1] + q2[1]) / 2);
+      g.addColorStop(0, `rgba(34,197,94,${(strong ? 0.42 : 0.26) * fade})`);
+      g.addColorStop(0.6, `rgba(74,222,128,${(strong ? 0.18 : 0.1) * fade})`);
+      g.addColorStop(1, "rgba(168,85,247,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.lineTo(q2[0], q2[1]); ctx.lineTo(q1[0], q1[1]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const label = `🌌 Aurora ${strong ? "likely" : "possible"} — look ${cardinal16(c0)}, low`;
+    ctx.font = "800 13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const lp = project(enuFromAzAlt(c0, strong ? 14 : 9));
+    if (anyOnScreen && lp && lp[0] > 40 && lp[0] < cssW - 40 && lp[1] > 90 && lp[1] < cssH - 60) {
+      ctx.fillStyle = "rgba(5,46,22,0.85)";
+      const w = ctx.measureText(label).width + 18;
+      ctx.fillRect(lp[0] - w / 2, lp[1] - 12, w, 24);
+      ctx.fillStyle = "#86efac";
+      ctx.fillText(label, lp[0], lp[1]);
+    } else if (!anyOnScreen) {
+      // North is off screen: small banner at the side towards it.
+      const v = enuFromAzAlt(c0, 10);
+      let x = dot(v, cam.r);
+      const rel = ((c0 - azAltFromEnu(cam.f).az + 540) % 360) - 180;
+      if (dot(v, cam.f) <= 0.05) x = rel < 0 ? -1 : 1;
+      const left = x < 0;
+      const w = ctx.measureText(label).width + 34;
+      const bx = left ? 10 : cssW - w - 10, by = cssH - 120;
+      ctx.fillStyle = "rgba(5,46,22,0.9)";
+      ctx.strokeStyle = "#22c55e";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, w, 26, 13); else ctx.rect(bx, by, w, 26);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#86efac";
+      ctx.textAlign = left ? "left" : "right";
+      ctx.fillText(`${left ? "◀ " : ""}${label}${left ? "" : " ▶"}`, left ? bx + 9 : bx + w - 9, by + 13.5);
+    }
+    ctx.restore();
+  }
+
   // Edge arrow for the selected satellite / planet / aircraft when it's up but outside the view:
   // points the way to turn, with its name, direction and height. Tap it to turn there (Chart mode).
   let pointerHit = null;
@@ -1958,6 +2022,7 @@
       ctx.drawImage(baseCan, 0, 0);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
+    drawAurora();
     drawSatellites(now, fov);
     if (clock.speed === 1) drawAircraft(); // aircraft are live data: hidden while the sky is sped up
     if (prefs.mode === "window") windowTick(now);

@@ -887,7 +887,7 @@
      flood / Met warnings only after 24 h.
      ------------------------------------------------------------------ */
   const ANNOUNCED_KEY = "hosac_alert_announced_v1";
-  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000 };
+  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000 };
   let audioCtx = null;
 
   function getAlertPrefs() {
@@ -1019,9 +1019,33 @@
         key: `wx:${w.id}`, kind: "wx", category: "weather", urgent: false,
         title: `⛈ Met Office ${w.severity ? `${w.severity} ` : ""}warning`,
         body: [w.weatherType || w.title, w.areas].filter(Boolean).join(" · ") || "Weather warning for your area"
-      }))
+      })),
+      ...auroraEvents()
     ];
   }
+
+  // Aurora (from aurora.js): only when it could actually be seen from here (dark, not overcast,
+  // and AuroraWatch UK / NOAA activity strong enough). The key includes the strength, so going from
+  // "possible" to "likely" announces again.
+  function auroraEvents() {
+    const a = window.HOSAC_aurora;
+    if (!a || !a.alertWorthy) return [];
+    const lvl = a.levelInfo ? `AuroraWatch UK ${a.levelInfo.label.toLowerCase()}` : "NOAA forecast";
+    const bits = [
+      a.state === "likely" ? "Likely visible from here" : "Possible, low in the north",
+      a.lookText.replace(", away from lights", ""),
+      a.ovNorth != null ? `NOAA chance to your north ${Math.round(a.ovNorth)}%` : "",
+      a.cloud != null ? `cloud ${Math.round(a.cloud)}%` : ""
+    ].filter(Boolean);
+    const day = new Date().toISOString().slice(0, 10);
+    return [{
+      key: `aurora:${a.state}:${day}`, kind: "aurora", category: "weather", urgent: false, alarm: a.state === "likely",
+      speech: a.state === "likely" ? "Aurora alert. The northern lights are likely to be visible. Look north." : "",
+      title: `🌌 Aurora ${a.state === "likely" ? "alert" : "watch"} — ${lvl}`,
+      body: bits.join(" · ")
+    }];
+  }
+  window.addEventListener("hosac:aurora", () => { try { announceNewAlerts(); } catch (_) {} });
 
   function announceNewAlerts() {
     const events = currentAlertEvents();
@@ -1075,7 +1099,7 @@
   const BANNER_REPEAT_MS = 60 * 1000;
   const BANNER_MAX_REPEATS = 5;
   const BANNER_COLOURS = {
-    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"]
+    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"]
   };
   const escHtml = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let bannerEl = null, bannerItems = [], bannerTimer = null, bannerRepeats = 0;

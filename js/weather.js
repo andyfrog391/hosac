@@ -808,6 +808,13 @@
       ? `${Math.round(wind)} mph${gusts != null ? ` (gusts ${Math.round(gusts)})` : ""}`
       : "-- mph";
 
+    // Shared with other parts of HOSAC (aurora visibility, Live Sky): cloud cover and whether it's raining now.
+    window.hosacWeatherSummary = {
+      cloudCover: typeof cloud === "number" ? cloud : null,
+      rainState: (Number(current.precipitation) > 0.1 || Number(current.rain) > 0.1) ? "ACTIVE" : "DRY",
+      updatedAt: Date.now()
+    };
+
     setText("card-wx-temp", temp != null ? `${Math.round(temp)}°C` : "--°C");
     setText("card-wx-cloud", cloud != null ? `${Math.round(cloud)}%` : "--%");
     setText("card-wx-sun", `↑ ${sunrise} · ↓ ${sunset}`);

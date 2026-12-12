@@ -4621,4 +4621,9 @@
     // Used by the Live Sky view so aircraft there use the same colours as on the main map.
     window.HOSAC_aircraftColour = acxIconFill;
     window.HOSAC_aircraftId = (ac) => getAircraftId(ac, ac && ac.lat, ac && ac.lon);
+    // Live Sky draws the same silhouettes as the map: shape key, size in px, and the SVG for a colour.
+    window.HOSAC_aircraftIcon = (ac) => {
+        const shape = getAircraftShape(ac);
+        return { shape, size: getAircraftIconSize(ac), svg: (fill, outline) => aircraftSvg(shape, fill, 64, outline) };
+    };
 })();

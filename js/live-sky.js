@@ -247,8 +247,16 @@
       const v = [dE / dist, dN / dist, up / dist];
       if (v[2] < -0.02) continue; // below the horizon
       const id = typeof window.HOSAC_aircraftId === "function" ? window.HOSAC_aircraftId(ac) : String(ac.hex || "").toUpperCase();
+      // A point 1 km further along its track, so the symbol can point the way it's flying.
+      const trk = Number(ac.track != null ? ac.track : ac.true_heading);
+      let vAhead = null;
+      if (Number.isFinite(trk)) {
+        const e2 = dE + Math.sin(trk * DEG) * 1000, n2 = dN + Math.cos(trk * DEG) * 1000;
+        const d2 = Math.hypot(e2, n2, up);
+        vAhead = [e2 / d2, n2 / d2, up / d2];
+      }
       aircraftList.push({
-        v, ac, id, distKm: dist / 1000, altFt,
+        v, vAhead, ac, id, distKm: dist / 1000, altFt,
         callsign: String(ac.flight || ac.r || ac.hex || "").trim(),
         color: typeof window.HOSAC_aircraftColour === "function" ? window.HOSAC_aircraftColour(ac) : "#38bdf8"
       });
@@ -544,7 +552,7 @@
       sensor.firstAt = now;
       sensor.lastRaw = null;
       if (src === "rel") {
-        setMessage("This browser gives the tablet's movement but not compass north: drag sideways to line the view up with the sky (use the compass dial or a known star).");
+        setMessage("This browser gives the tablet's movement but not compass north: drag sideways to line the view up with the sky (use a known star or the Moon).");
         setTimeout(() => { if (sensor.src === "rel") setMessage(""); }, 12000);
       }
     }
@@ -1328,6 +1336,26 @@
     }
   }
 
+  // Aircraft silhouettes, made once per shape + colour from the map's own icons.
+  const spriteCache = new Map();
+  function aircraftSprite(a) {
+    if (typeof window.HOSAC_aircraftIcon !== "function") return null;
+    let info;
+    try { info = window.HOSAC_aircraftIcon(a.ac); } catch (_) { return null; }
+    if (!info) return null;
+    const key = `${info.shape}|${a.color}`;
+    let sp = spriteCache.get(key);
+    if (!sp) {
+      const img = new Image();
+      img.onload = () => { dirty = true; };
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(info.svg(a.color, "#0b0303"));
+      sp = { img };
+      spriteCache.set(key, sp);
+      if (spriteCache.size > 120) spriteCache.delete(spriteCache.keys().next().value);
+    }
+    return { img: sp.img, size: info.size };
+  }
+
   function drawAircraft() {
     if (!prefs.aircraft) return;
     ctx.textAlign = "left";
@@ -1336,29 +1364,46 @@
       const p = project(a.v);
       if (!p || p[0] < -20 || p[0] > cssW + 20 || p[1] < -20 || p[1] > cssH + 20) continue;
       const isSel = selected && selected.kind === "aircraft" && selected.key === a.id;
-      ctx.fillStyle = a.color;
-      ctx.strokeStyle = "rgba(0,0,0,0.6)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(p[0], p[1] - 6);
-      ctx.lineTo(p[0] + 5, p[1]);
-      ctx.lineTo(p[0], p[1] + 6);
-      ctx.lineTo(p[0] - 5, p[1]);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      const icon = aircraftSprite(a);
+      let size = 16;
+      if (icon && icon.img.complete && icon.img.naturalWidth) {
+        // Same silhouette and weight class as the map (light aircraft small, heavies big), a little smaller.
+        size = Math.round(icon.size * 0.8);
+        let ang = 0;
+        const q = a.vAhead ? project(a.vAhead) : null;
+        if (q) ang = Math.atan2(q[0] - p[0], -(q[1] - p[1])); // screen angle of travel, 0 = up the screen
+        ctx.save();
+        ctx.translate(p[0], p[1]);
+        ctx.rotate(ang);
+        ctx.drawImage(icon.img, -size / 2, -size / 2, size, size);
+        ctx.restore();
+      } else {
+        // Icon still loading (or no map icons): the old diamond.
+        ctx.fillStyle = a.color;
+        ctx.strokeStyle = "rgba(0,0,0,0.6)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(p[0], p[1] - 6);
+        ctx.lineTo(p[0] + 5, p[1]);
+        ctx.lineTo(p[0], p[1] + 6);
+        ctx.lineTo(p[0] - 5, p[1]);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
       if (isSel) {
         ctx.strokeStyle = a.color;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(p[0], p[1], 12, 0, Math.PI * 2);
+        ctx.arc(p[0], p[1], size / 2 + 6, 0, Math.PI * 2);
         ctx.stroke();
       }
       if (prefs.labels || isSel) {
         ctx.font = "600 11px system-ui, sans-serif";
         ctx.fillStyle = a.color;
         const alt = a.altFt >= 1000 ? `${Math.round(a.altFt / 100) / 10}k ft` : `${Math.round(a.altFt)} ft`;
-        ctx.fillText(`${a.callsign || "?"} · ${alt}`, p[0] + 9, p[1]);
+        const type = a.ac && a.ac.t ? ` · ${String(a.ac.t).trim()}` : "";
+        ctx.fillText(`${a.callsign || "?"}${type} · ${alt}`, p[0] + size / 2 + 5, p[1]);
       }
       hitTargets.push({ x: p[0], y: p[1], r: 18, prio: 4, kind: "aircraft", key: a.id, aircraft: a });
     }
@@ -1732,7 +1777,7 @@
     if (prefs.mode === "window") windowTick(now);
     drawSelectionRing();
     drawReticle();
-    drawCompass();
+    // (The brass compass was removed: Window mode's setup panel now does the lining up.)
     updateReadout();
     updatePassBanner(now);
     if (selected) refreshInfo();

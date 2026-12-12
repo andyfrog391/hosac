@@ -1686,6 +1686,14 @@
                 border-color: #ea580c;
                 color: #ea580c;
             }
+            .avio-btn.avio-btn--close {
+                min-height: 44px;
+                min-width: 96px;
+                padding: 8px 18px;
+                font-size: 1rem;
+                border-width: 2px;
+                touch-action: manipulation;
+            }
             .avio-btn.is-active {
                 background: #111315;
                 color: #f8f6f1;
@@ -1974,11 +1982,15 @@
                 background: #17181a;
                 color: #e5e2dc;
                 border: 1px solid rgba(255, 255, 255, 0.24);
-                border-radius: 4px;
-                padding: 3px 9px;
-                font-size: 0.75rem;
+                border-width: 2px;
+                border-radius: 5px;
+                min-height: 44px;
+                min-width: 96px;
+                padding: 8px 18px;
+                font-size: 1rem;
                 font-weight: 700;
                 cursor: pointer;
+                touch-action: manipulation;
             }
             .acx-board-close:hover {
                 border-color: #e0ad3b;
@@ -2074,7 +2086,7 @@
                                 <div id="avio-airline-badge" class="avio-airline-badge is-generic">AIRCRAFT</div>
                                 <div class="avio-hdr-btns">
                                     <button type="button" id="avioframe-follow-btn" class="avio-btn">Follow</button>
-                                    <button type="button" id="avioframe-close-btn" class="avio-btn">Close</button>
+                                    <button type="button" id="avioframe-close-btn" class="avio-btn avio-btn--close" aria-label="Close aircraft card">✕ Close</button>
                                 </div>
                             </div>
                             <div class="avio-route-block">
@@ -2686,7 +2698,9 @@
             .acx-popup .leaflet-popup-content-wrapper { padding: 0; border-radius: 12px; overflow: hidden; background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148,163,184,0.25); box-shadow: 0 10px 28px rgba(0,0,0,0.45); }
             .acx-popup .leaflet-popup-content { margin: 0; width: 250px !important; font: 500 12px/1.35 system-ui,-apple-system,sans-serif; }
             .acx-popup .leaflet-popup-tip { background: #0f172a; border: 1px solid rgba(148,163,184,0.25); }
-            .acx-popup a.leaflet-popup-close-button { color: #f8fafc; top: 6px; right: 6px; width: 22px; height: 22px; line-height: 20px; font-size: 18px; border-radius: 999px; background: rgba(15,23,42,0.7); z-index: 2; }
+            .acx-popup a.leaflet-popup-close-button { color: #f8fafc; top: 8px; right: 8px; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; font: 700 28px/1 system-ui,-apple-system,sans-serif; border-radius: 999px; background: rgba(15,23,42,0.88); border: 2px solid rgba(248,250,252,0.55); box-shadow: 0 2px 8px rgba(0,0,0,0.5); z-index: 2; touch-action: manipulation; }
+            .acx-popup a.leaflet-popup-close-button::after { content: ""; position: absolute; inset: -8px; }
+            .acx-popup a.leaflet-popup-close-button:hover { color: #fbbf24; border-color: #fbbf24; }
             .acx-pop-photo { position: relative; height: 130px; background: #1e293b; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 11px; }
             .acx-pop-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
             .acx-pop-photo a { display: block; width: 100%; height: 100%; }
@@ -2987,7 +3001,7 @@
                         <div class="acx-board-title">OVERHEAD</div>
                         <div class="acx-board-right">
                             <span id="acx-board-loc-clock">LOCAL · --:--</span>
-                            <button type="button" id="acx-board-close-btn" class="acx-board-close">Close</button>
+                            <button type="button" id="acx-board-close-btn" class="acx-board-close" aria-label="Close flight board">✕ Close</button>
                         </div>
                     </div>
                     <div class="acx-board-scroll">

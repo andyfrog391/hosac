@@ -28,7 +28,7 @@
   const STUCK_SENSOR_MS = 2500;         // readings that haven't changed by then → sensor not working
   const POINT_FOV_DEFAULT = 65;
   const CHART_FOV_DEFAULT = 100;
-  const WINDOW_FOV_DEFAULT = 100;      // wide, like a big window
+  const WINDOW_FOV_DEFAULT = 90;       // like a big window (SW to NW when facing W)
   const WINDOW_ALERT_MS = 60 * 60e3;   // look this far ahead for satellites crossing the window
   const HUD_HIDE_MS = 25000;           // window mode: hide the buttons after this long untouched
   const FOV_MIN = 15;
@@ -130,6 +130,8 @@
     (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (_) { return {}; } })()
   );
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {} };
+  // Window mode used to start at 100–110° wide; bring saved views back to 90° once.
+  if (!prefs.windowFovV2) { if (prefs.windowFov > 95) prefs.windowFov = WINDOW_FOV_DEFAULT; prefs.windowFovV2 = true; savePrefs(); }
 
   // Sky clock: real time, or sped up for time-lapse (window mode). Aircraft always use real time.
   const clock = { speed: 1, realAt: 0, skyAt: 0 };
@@ -880,16 +882,34 @@
     return prefs[fovKey()];
   }
 
-  // ---------- projection (gnomonic: great circles are straight lines) ----------
-  let K = 1, CX = 0, CY = 0;
+  // ---------- projection ----------
+  // Narrow views: gnomonic (like a camera; straight lines stay straight).
+  // Wide views (over STEREO_FOV): stereographic, as planetarium software uses. A flat camera-style
+  // picture stretches badly towards the edges past ~90°; stereographic keeps shapes true everywhere
+  // (constellations at the sides look as they do in the middle) and altitude circles gently curved.
+  const STEREO_FOV = 70;
+  let K = 1, CX = 0, CY = 0, STEREO = false;
+  function projXY(v, z) {
+    if (STEREO) {
+      const k = (2 * K) / (1 + z);
+      return [CX + k * dot(v, cam.r), CY - k * dot(v, cam.u)];
+    }
+    return [CX + (K * dot(v, cam.r)) / z, CY - (K * dot(v, cam.u)) / z];
+  }
   function project(v) {
     const z = dot(v, cam.f);
-    if (z <= 0.02) return null;
-    return [CX + (K * dot(v, cam.r)) / z, CY - (K * dot(v, cam.u)) / z];
+    if (z <= (STEREO ? -0.3 : 0.02)) return null;
+    return projXY(v, z);
   }
 
   function unprojectDir(sx, sy) {
     const x = (sx - CX) / K, y = -(sy - CY) / K;
+    if (STEREO) {
+      const rho = Math.hypot(x, y);
+      if (rho < 1e-9) return cam.f.slice();
+      const c = 2 * Math.atan(rho / 2), sc = Math.sin(c) / rho, cc = Math.cos(c);
+      return norm([cam.f[0] * cc + (x * cam.r[0] + y * cam.u[0]) * sc, cam.f[1] * cc + (x * cam.r[1] + y * cam.u[1]) * sc, cam.f[2] * cc + (x * cam.r[2] + y * cam.u[2]) * sc]);
+    }
     return norm([cam.f[0] + x * cam.r[0] + y * cam.u[0], cam.f[1] + x * cam.r[1] + y * cam.u[1], cam.f[2] + x * cam.r[2] + y * cam.u[2]]);
   }
 
@@ -1004,7 +1024,7 @@
         let started = false, prev = pts[n - 1];
         let pz = dot(prev, cam.f);
         const emit = (v, z) => {
-          const x = CX + (K * dot(v, cam.r)) / z, y = CY - (K * dot(v, cam.u)) / z;
+          const [x, y] = projXY(v, z);
           if (!started) { mwCtx.moveTo(x, y); started = true; } else mwCtx.lineTo(x, y);
         };
         for (let i = 0; i < n; i++) {
@@ -1991,7 +2011,10 @@
     const fov = currentFov();
     CX = cssW / 2;
     CY = cssH / 2;
-    K = (Math.max(cssW, cssH) / 2) / Math.tan((fov / 2) * DEG);
+    STEREO = fov > STEREO_FOV;
+    K = STEREO
+      ? (Math.max(cssW, cssH) / 2) / (2 * Math.tan((fov / 4) * DEG))
+      : (Math.max(cssW, cssH) / 2) / Math.tan((fov / 2) * DEG);
     hitTargets = [];
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 

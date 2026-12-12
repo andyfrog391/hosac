@@ -1663,6 +1663,100 @@
     ctx.stroke();
   }
 
+  // Edge arrow for the selected satellite / planet / aircraft when it's up but outside the view:
+  // points the way to turn, with its name, direction and height. Tap it to turn there (Chart mode).
+  let pointerHit = null;
+  function selectedDirection(now) {
+    if (!selected) return null;
+    if (selected.kind === "sat") {
+      const s = satList.find((x) => x.sat.id === selected.key);
+      if (!s || s.st.el < 0) return null;
+      const f = Math.max(0, Math.min(2, (now - s.t0) / 1000));
+      const st = s.st;
+      return { v: norm([st.v[0] + (s.v1[0] - st.v[0]) * f, st.v[1] + (s.v1[1] - st.v[1]) * f, st.v[2] + (s.v1[2] - st.v[2]) * f]), name: satLabel(s.sat), color: s.sat.info ? s.sat.info.color : "#fde68a" };
+    }
+    if (selected.kind === "aircraft") {
+      const a = aircraftList.find((x) => x.id === selected.key);
+      return a ? { v: a.v, name: a.callsign || "Aircraft", color: a.color } : null;
+    }
+    if (selected.kind === "body") {
+      const b = sky.bodies.find((x) => x.id === selected.key);
+      return b && b.alt > -1 ? { v: b.v, name: b.label, color: b.color } : null;
+    }
+    return null;
+  }
+
+  function drawSelectedPointer(now) {
+    pointerHit = null;
+    const d = selectedDirection(now);
+    if (!d) return;
+    const p = project(d.v);
+    if (p && p[0] >= 0 && p[0] <= cssW && p[1] >= 0 && p[1] <= cssH) return; // in view: the ring shows it
+    // Which way to turn: its position in the camera's right/up plane (works behind you too).
+    let x = dot(d.v, cam.r), y = dot(d.v, cam.u);
+    const hz0 = azAltFromEnu(d.v), fwd = azAltFromEnu(cam.f);
+    if (dot(d.v, cam.f) <= 0.05) {
+      // Behind you: point left or right (the shorter way round), tilted a little up or down.
+      const rel = ((hz0.az - fwd.az + 540) % 360) - 180;
+      x = rel < 0 ? -1 : 1;
+      y = Math.max(-0.6, Math.min(0.6, (hz0.alt - fwd.alt) / 90));
+    }
+    if (Math.hypot(x, y) < 1e-3) { x = 0; y = -1; }
+    const ang = Math.atan2(x, y); // 0 = up the screen, clockwise positive
+    const dx = Math.sin(ang), dy = -Math.cos(ang);
+    // Keep clear of the buttons at the top and the readout / banner at the bottom.
+    const top = 92, bottom = cssH - 84, left = 70, right = cssW - 70;
+    const cx = cssW / 2, cy = (top + bottom) / 2;
+    const kx = dx > 0 ? (right - cx) / dx : dx < 0 ? (left - cx) / dx : Infinity;
+    const ky = dy > 0 ? (bottom - cy) / dy : dy < 0 ? (top - cy) / dy : Infinity;
+    const k = Math.max(0, Math.min(kx, ky));
+    const ax = cx + dx * k, ay = cy + dy * k;
+    const hz = azAltFromEnu(d.v);
+    const text = `${d.name} · ${cardinal16(hz.az)} · ${Math.round(hz.alt)}° up`;
+
+    ctx.save();
+    ctx.font = "800 13px system-ui, sans-serif";
+    const tw = ctx.measureText(text).width;
+    // Label box sits beside the arrow, nudged inwards so it stays on screen.
+    const bw = tw + 18, bh = 24;
+    let bx = ax - bw / 2 - dx * (bw / 2 + 4), by = ay - bh / 2 - dy * 26;
+    bx = Math.max(6, Math.min(cssW - bw - 6, bx));
+    by = Math.max(top - 30, Math.min(cssH - bh - 60, by));
+    const pulse = 0.65 + 0.35 * Math.sin(Date.now() / 300);
+    // Arrow
+    ctx.translate(ax, ay);
+    ctx.rotate(ang);
+    ctx.fillStyle = d.color;
+    ctx.globalAlpha = pulse;
+    ctx.beginPath();
+    ctx.moveTo(0, -16);
+    ctx.lineTo(13, 8);
+    ctx.lineTo(0, 2);
+    ctx.lineTo(-13, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0b0303";
+    ctx.stroke();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Label
+    ctx.fillStyle = "rgba(10,4,4,0.9)";
+    ctx.strokeStyle = d.color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 12); else ctx.rect(bx, by, bw, bh);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = d.color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, bx + 9, by + bh / 2 + 0.5);
+    ctx.restore();
+    pointerHit = { x: ax, y: ay, bx, by, bw, bh, az: hz.az, alt: hz.alt };
+    satsMoving = true; // keep redrawing so the arrow follows (and pulses)
+  }
+
   // Victorian brass compass, bottom right. The card turns so the direction you're facing is at the
   // top under the lubber mark; its fleur-de-lis always points to true north. The card and bezel are
   // drawn once into small offscreen canvases (per size and colour scheme) and only rotated per frame.
@@ -1869,6 +1963,7 @@
     if (prefs.mode === "window") windowTick(now);
     if (listOpen && Date.now() - listAt > 2000) renderSatList(false);
     drawSelectionRing();
+    drawSelectedPointer(now);
     drawReticle();
     // (The brass compass was removed: Window mode's setup panel now does the lining up.)
     updateReadout();
@@ -2715,6 +2810,13 @@
   }
 
   function selectAt(x, y) {
+    // Tapped the edge arrow: turn to the selected object (Chart mode), keep it selected.
+    if (pointerHit && (Math.hypot(x - pointerHit.x, y - pointerHit.y) < 30 ||
+        (x >= pointerHit.bx && x <= pointerHit.bx + pointerHit.bw && y >= pointerHit.by && y <= pointerHit.by + pointerHit.bh))) {
+      if (prefs.mode === "chart") lookAt(pointerHit.az, pointerHit.alt);
+      dirty = true;
+      return;
+    }
     let best = null, bestScore = Infinity;
     for (const t of hitTargets) {
       const d = Math.hypot(t.x - x, t.y - y);

@@ -57,6 +57,9 @@
   let bankDeg = 0;
   let signalLost = false;
 
+  // Your location (from HOSAC's location / GPS), shown as a marker in the view
+  let homeMarker = null, homeEl = null, homeKey = "";
+
   // Look-around offsets from dragging
   let lookYaw = 0, lookPitch = 0, lookReleasedAt = 0, dragging = false;
 
@@ -74,6 +77,23 @@
     const lo2 = lo1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
     return { lat: la2 * 180 / Math.PI, lon: ((lo2 * 180 / Math.PI + 540) % 360) - 180 };
   }
+
+  function homeLocation() {
+    const loc = window.currentLocation;
+    const lat = Number(loc && loc.lat), lon = Number(loc && loc.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon, name: String((loc && loc.name) || window.currentLocationName || "") };
+    const la = Number(window.currentLat), lo = Number(window.currentLon);
+    return Number.isFinite(la) && Number.isFinite(lo) ? { lat: la, lon: lo, name: "" } : null;
+  }
+
+  function bearingAndMiles(lat1, lon1, lat2, lon2) {
+    const r = Math.PI / 180;
+    const y = Math.sin((lon2 - lon1) * r) * Math.cos(lat2 * r);
+    const x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lon2 - lon1) * r);
+    const a = Math.sin((lat2 - lat1) * r / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin((lon2 - lon1) * r / 2) ** 2;
+    return { bearing: norm360(Math.atan2(y, x) / r), miles: 3958.8 * 2 * Math.asin(Math.min(1, Math.sqrt(a))) };
+  }
+  const milesText = (m) => (m < 0.2 ? `${Math.round(m * 1760)} yd` : m < 10 ? `${m.toFixed(1)} mi` : `${Math.round(m)} mi`);
 
   // Sun height above the horizon in degrees (simple formula; good to a degree or so).
   function sunElevation(lat, lon, date) {
@@ -134,6 +154,14 @@
         border-radius:6px; padding:4px 10px; font:700 12px/1.2 system-ui,sans-serif; display:none; }
       .acv-reticle { position:absolute; left:50%; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px; z-index:2; pointer-events:none;
         border:2px solid rgba(250,204,21,.85); border-radius:50%; display:none; }
+      .acv-home { display:flex; flex-direction:column; align-items:center; pointer-events:none; }
+      .acv-home .pin { width:18px; height:18px; border-radius:50%; background:#22d3ee; border:3px solid #fff; box-shadow:0 0 0 0 rgba(34,211,238,.7); animation:acvPulse 2s infinite; }
+      .acv-home .lbl { margin-bottom:4px; background:rgba(8,47,73,.88); color:#ecfeff; border:1px solid #67e8f9; border-radius:6px; padding:2px 7px; font:700 12px/1.2 system-ui,sans-serif; white-space:nowrap; }
+      .acv-home .stem { width:2px; height:26px; background:linear-gradient(#67e8f9, rgba(103,232,249,0)); order:2; }
+      @keyframes acvPulse { 0% { box-shadow:0 0 0 0 rgba(34,211,238,.7); } 70% { box-shadow:0 0 0 14px rgba(34,211,238,0); } 100% { box-shadow:0 0 0 0 rgba(34,211,238,0); } }
+      .acv-edge { position:absolute; z-index:3; display:none; align-items:center; gap:6px; transform:translate(-50%,-50%); pointer-events:none;
+        background:rgba(8,47,73,.88); color:#ecfeff; border:1px solid #67e8f9; border-radius:999px; padding:4px 10px 4px 6px; font:700 12px/1.2 system-ui,sans-serif; white-space:nowrap; }
+      .acv-edge .arr { display:inline-block; width:0; height:0; border-left:7px solid transparent; border-right:7px solid transparent; border-bottom:12px solid #67e8f9; }
       .acv-reticle::after { content:""; position:absolute; left:50%; top:50%; width:4px; height:4px; margin:-2px 0 0 -2px; background:rgba(250,204,21,.95); border-radius:50%; }
     `;
     document.head.appendChild(st);
@@ -153,6 +181,7 @@
         ${Object.entries(VIEWS).map(([k, v]) => `<button type="button" data-acv-view="${k}">${esc(v.label)}</button>`).join("")}
       </div>
       <div class="acv-lost">SIGNAL LOST — position estimated</div>
+      <div class="acv-edge"><span class="arr"></span><span class="txt">You</span></div>
       <div class="acv-hud">
         <div><small>ALT</small><span data-acv="alt">—</span></div>
         <div><small>GS</small><span data-acv="gs">—</span></div>
@@ -225,21 +254,22 @@
       attributionControl: { compact: true },
       maxPitch: 179,
       minZoom: 0,
-      maxZoom: 18,
-      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
-      maxTileCacheSize: 300,
+      maxZoom: 19,
+      // Full screen sharpness (up to 2x), and a bigger tile cache so turning back doesn't reload.
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+      maxTileCacheSize: 600,
       fadeDuration: 0,
       center: [lon, lat],
       zoom: 11,
       style: {
         version: 8,
         sources: {
-          imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: 256, maxzoom: 18, attribution: IMAGERY_CREDIT },
-          terrain: { type: "raster-dem", tiles: [TERRAIN_TILES], tileSize: 256, maxzoom: 13, encoding: "terrarium", attribution: TERRAIN_CREDIT }
+          imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: 256, maxzoom: 19, attribution: IMAGERY_CREDIT },
+          terrain: { type: "raster-dem", tiles: [TERRAIN_TILES], tileSize: 256, maxzoom: 14, encoding: "terrarium", attribution: TERRAIN_CREDIT }
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#1e293b" } },
-          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 0 } }
+          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 0, "raster-contrast": 0.08, "raster-saturation": 0.12 } }
         ],
         terrain: { source: "terrain", exaggeration: 1 },
         sky: {
@@ -342,6 +372,8 @@
       map.jumpTo(opts);
     } catch (_) { /* a camera position MapLibre can't make (e.g. far below sea level): skip this frame */ }
 
+    updateHome(cam, bearing, pitch, now);
+
     if (now - lastDimCheck > 30000) {
       lastDimCheck = now;
       const el = root.querySelector(".acv-dim");
@@ -349,6 +381,65 @@
       // Full brightness above 6°, darkest (75%) once the sun is 12° below the horizon.
       if (el) el.style.opacity = String(clamp((6 - sun) / 18, 0, 1) * 0.75);
     }
+  }
+
+  // Marker on your location, plus an arrow at the edge of the view when you're out of shot.
+  let lastHomeText = 0;
+  function updateHome(cam, camBearing, camPitch, now) {
+    const home = homeLocation();
+    const edge = root.querySelector(".acv-edge");
+    if (!home) {
+      if (homeMarker) { homeMarker.remove(); homeMarker = null; }
+      if (edge) edge.style.display = "none";
+      return;
+    }
+    const key = `${home.lat.toFixed(5)},${home.lon.toFixed(5)}`;
+    if (!homeMarker) {
+      homeEl = document.createElement("div");
+      homeEl.className = "acv-home";
+      homeEl.innerHTML = '<span class="lbl">You</span><span class="stem"></span><span class="pin"></span>';
+      // The marker sits on the ground (MapLibre places it on the terrain).
+      homeMarker = new window.maplibregl.Marker({ element: homeEl, anchor: "bottom", pitchAlignment: "viewport", rotationAlignment: "viewport" })
+        .setLngLat([home.lon, home.lat]).addTo(map);
+      homeKey = key;
+    } else if (key !== homeKey) {
+      homeMarker.setLngLat([home.lon, home.lat]);
+      homeKey = key;
+    }
+
+    const bm = bearingAndMiles(cam.lat, cam.lon, home.lat, home.lon);
+    if (now - lastHomeText > 1000) {
+      lastHomeText = now;
+      const label = `You · ${milesText(bm.miles)}`;
+      const lbl = homeEl.querySelector(".lbl");
+      if (lbl && lbl.textContent !== label) lbl.textContent = label;
+      const txt = edge && edge.querySelector(".txt");
+      if (txt && txt.textContent !== label) txt.textContent = label;
+    }
+
+    // Is the spot in shot? Off to the side or behind the camera, show the edge arrow instead.
+    const w = root.clientWidth, h = root.clientHeight;
+    const rel = angDiff(camBearing, bm.bearing); // -180..180, 0 = straight ahead
+    let inShot = false;
+    try {
+      const pt = map.project([home.lon, home.lat]);
+      const hFov = VIEWS[viewName].fov * (w / Math.max(1, h));
+      const ahead = camPitch < 30 || Math.abs(rel) < hFov / 2 + 5; // looking down: anything projected on screen counts
+      inShot = ahead && pt.x >= 0 && pt.x <= w && pt.y >= 0 && pt.y <= h;
+    } catch (_) {}
+    homeEl.style.visibility = inShot ? "visible" : "hidden";
+    if (!edge) return;
+    if (inShot) { edge.style.display = "none"; return; }
+    // Put the arrow on the edge of the view in the direction of your location.
+    const a = rel * Math.PI / 180;
+    const dx = Math.sin(a), dy = -Math.cos(a);
+    // Keep clear of the view buttons at the top and the readouts at the bottom.
+    const mx = w / 2 - 70, my = dy < 0 ? h / 2 - 78 : h / 2 - 72;
+    const k = Math.min(mx / Math.max(1e-6, Math.abs(dx)), my / Math.max(1e-6, Math.abs(dy)));
+    edge.style.left = `${w / 2 + dx * k}px`;
+    edge.style.top = `${h / 2 + dy * k}px`;
+    edge.querySelector(".arr").style.transform = `rotate(${rel}deg)`;
+    edge.style.display = "flex";
   }
 
   function updateHud(f) {
@@ -365,6 +456,7 @@
     if (!root || host !== container || !container.contains(root)) {
       if (root && root.parentNode) root.parentNode.removeChild(root);
       if (map) { try { map.remove(); } catch (_) {} map = null; mapReady = false; }
+      homeMarker = null; homeEl = null; homeKey = "";
       buildUi(container);
     }
     const hex = String((ac && (ac.hex || ac.r || ac.flight)) || "").trim().toLowerCase();

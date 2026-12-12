@@ -190,6 +190,7 @@
       host.style.position = "fixed";
       host.style.inset = "8px";
       host.style.width = "calc(100vw - 16px)";
+      host.style.height = "calc(100vh - 16px)"; // older TV browsers: no dvh
       host.style.height = "calc(100dvh - 16px)";
       host.style.zIndex = "2500";
       host.style.borderRadius = "10px";

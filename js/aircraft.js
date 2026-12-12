@@ -1620,7 +1620,9 @@
             }
             .avio-frame-outer {
                 width: min(1500px, 98vw);
+                height: min(92vh, 920px);
                 height: min(92dvh, 920px);
+                max-height: 92vh;
                 max-height: 92dvh;
                 padding: 12px;
                 border-radius: 6px;
@@ -1800,6 +1802,7 @@
                 overflow: hidden;
                 background: #d8dee6;
                 aspect-ratio: 16 / 10;
+                max-height: 30vh;
                 max-height: 30dvh;
                 text-decoration: none;
             }
@@ -1936,6 +1939,7 @@
             }
             .acx-board-frame {
                 width: min(960px, 96vw);
+                max-height: 88vh;
                 max-height: 88dvh;
                 padding: 12px;
                 border-radius: 6px;

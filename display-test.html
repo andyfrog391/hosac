@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HOSAC display test</title>
+<style>
+  body { margin: 0; padding: 24px; background: #0b1220; color: #e2e8f0; font: 20px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { font-size: 1.5em; margin: 0 0 6px; }
+  p { color: #94a3b8; margin: 4px 0 16px; }
+  table { border-collapse: collapse; }
+  td { padding: 6px 16px 6px 0; border-bottom: 1px solid #1e293b; vertical-align: top; }
+  td:first-child { color: #94a3b8; }
+  .ok { color: #4ade80; font-weight: 700; } .bad { color: #f87171; font-weight: 700; }
+  #ua { font-size: .8em; color: #cbd5e1; word-break: break-all; max-width: 60em; }
+</style>
+</head>
+<body>
+  <h1>HOSAC display test</h1>
+  <p>Open this on the screen that shows HOSAC wrongly, then take a photo of it for Claude.</p>
+  <table id="t"></table>
+  <p id="ua"></p>
+<script>
+  var rows = [];
+  function add(name, val, good) { rows.push("<tr><td>" + name + "</td><td class='" + (good === undefined ? "" : good ? "ok" : "bad") + "'>" + val + "</td></tr>"); }
+  function css(prop, val) { try { return !!(window.CSS && CSS.supports && CSS.supports(prop, val)); } catch (e) { return false; } }
+  var m = navigator.userAgent.match(/Chrom(?:e|ium)\/(\d+)/);
+  add("Screen (CSS pixels)", window.innerWidth + " × " + window.innerHeight);
+  add("Pixel ratio", window.devicePixelRatio || 1);
+  add("Browser engine", m ? "Chromium " + m[1] : "Not Chromium");
+  add("Screen-height units (dvh)", css("height", "100dvh") ? "Yes" : "No", css("height", "100dvh"));
+  add("inset", css("inset", "0") ? "Yes" : "No", css("inset", "0"));
+  add("aspect-ratio", css("aspect-ratio", "1 / 1") ? "Yes" : "No", css("aspect-ratio", "1 / 1"));
+  add("Flex gap", css("gap", "1px") ? "Yes" : "No", css("gap", "1px"));
+  add("WebGL (3D views)", (function () { try { var c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); } catch (e) { return false; } })() ? "Yes" : "No");
+  add("Array.at()", typeof [].at === "function" ? "Yes" : "No", typeof [].at === "function");
+  add("ResizeObserver", typeof window.ResizeObserver === "function" ? "Yes" : "No", typeof window.ResizeObserver === "function");
+  add("Touch screen", ("ontouchstart" in window) || navigator.maxTouchPoints > 0 ? "Yes" : "No");
+  document.getElementById("t").innerHTML = rows.join("");
+  document.getElementById("ua").textContent = navigator.userAgent;
+</script>
+</body>
+</html>

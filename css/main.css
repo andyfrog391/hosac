@@ -83,6 +83,7 @@ body {
 
 #view-dashboard.screen--active {
   display: grid;
+  height: 100vh;
   height: 100dvh;
   width: 100%;
   padding: var(--gap);
@@ -529,6 +530,7 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
 #view-health:not(.hidden) {
   display: flex;
   flex-direction: column;
+  height: 100vh;
   height: 100dvh;
   width: 100%;
   padding: clamp(10px, 1.4vw, 20px);
@@ -643,6 +645,7 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
   display: flex;
   flex-direction: column;
   width: min(980px, 94vw);
+  max-height: 88vh;
   max-height: 88dvh;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
@@ -659,7 +662,9 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
 
 .overlay-panel.overlay-panel--map {
   width: 100vw;
+  height: 100vh;
   height: 100dvh;
+  max-height: 100vh;
   max-height: 100dvh;
   border: 0;
   border-radius: 0;
@@ -719,6 +724,7 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
 
   .v2-transport-half {
     flex: 0 0 auto;
+    min-height: 80vh;
     min-height: 80dvh;
   }
 
@@ -775,6 +781,7 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
 
   #view-dashboard.screen--active {
     height: auto;
+    min-height: 100vh;
     min-height: 100dvh;
     overflow: visible;
     grid-template-rows: auto auto auto auto;

@@ -2041,10 +2041,44 @@
             .acx-trend-in { color: #34d399; font-size: 0.76rem; margin-left: 4px; }
             .acx-trend-out { color: #fbbf24; font-size: 0.76rem; margin-left: 4px; }
 
+            /* Layout with the view from the aircraft: details (top left) and map + trail (bottom left)
+               share the left column; the 3D view fills the right. */
+            .avio-screen {
+                grid-template-columns: minmax(300px, 34%) minmax(0, 1fr);
+                grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+                grid-template-areas: "info view" "map view";
+            }
+            .avio-left-pane {
+                grid-area: info;
+                min-height: 0;
+                overflow-y: auto;
+                padding: 12px 16px 10px;
+                gap: 6px;
+                border-bottom: 1px solid rgba(17, 19, 21, 0.12);
+            }
+            .avio-left-pane .avio-airline-badge { font-size: 1.1rem; }
+            .avio-left-pane .avio-route-codes { font-size: clamp(1.5rem, 3.2vh, 2.2rem); line-height: 1.05; }
+            .avio-left-pane .avio-photo { margin: 4px 0 2px; aspect-ratio: auto; height: clamp(70px, 14vh, 140px); flex: 0 0 auto; }
+            .avio-left-pane .avio-photo img { width: 100%; height: 100%; object-fit: cover; }
+            .avio-left-pane .avio-metric-val { font-size: clamp(1.1rem, 2.6vh, 1.6rem); }
+            .avio-right-pane {
+                grid-area: map;
+                min-height: 0;
+                border-right: 1px solid rgba(17, 19, 21, 0.12);
+            }
+            .avio-view-pane {
+                grid-area: view;
+                position: relative;
+                min-width: 0;
+                min-height: 0;
+                background: #0b1220;
+            }
+
             @media (max-width: 760px) {
                 .avio-screen {
                     grid-template-columns: 1fr;
-                    grid-template-rows: auto minmax(0, 1fr);
+                    grid-template-rows: auto minmax(200px, 1fr) minmax(220px, 1fr);
+                    grid-template-areas: "info" "view" "map";
                 }
                 .avio-left-pane {
                     border-right: none;
@@ -2132,6 +2166,8 @@
                             </div>
                         </div>
                     </div>
+
+                    <div class="avio-view-pane" id="avio-view-pane"></div>
 
                     <div class="avio-right-pane">
                         <div id="avioframe-map"></div>
@@ -2634,6 +2670,8 @@
         const livePos = avioCurrentPos();
         if (livePos) updateAvioframeLive(livePos.lat, livePos.lon, undefined, true);
 
+        if (window.HOSAC_AircraftView) window.HOSAC_AircraftView.update(ac, avioOutOfRange);
+
         const linkEl = document.getElementById("avioframe-photo-link");
         if (linkEl) linkEl.href = acxPlanespottersGalleryUrl(ac);
     }
@@ -2657,6 +2695,9 @@
         avioModalEl.classList.add("open");
         ensureAvioframeMap(meta.ac.lat, meta.ac.lon);
         updateAvioframeIfOpen();
+        if (window.HOSAC_AircraftView) {
+            window.HOSAC_AircraftView.open(document.getElementById("avio-view-pane"), meta.ac);
+        }
         renderAvioframeRouteGeometry(targetId, avioActiveRoute);
 
         fetchAdsbdbAircraft(meta.ac).then(() => {
@@ -2957,6 +2998,7 @@
 
     function closeAvioframeModal() {
         if (avioModalEl) avioModalEl.classList.remove("open");
+        if (window.HOSAC_AircraftView) window.HOSAC_AircraftView.close();
         resetAvioState();
         avioActiveId = null;
         avioActiveRoute = null;

@@ -1,0 +1,428 @@
+/* HOSAC — "view from the aircraft" for the full-screen aircraft card (Avioframe).
+ *
+ * A 3D satellite view placed where the aircraft is: its position, height and direction of travel.
+ * Four looks: Forward (cockpit window), Left / Right (side windows) and Down (belly camera).
+ * Drag on the view to look around; it drifts back to the chosen direction a few seconds later.
+ *
+ *  - Imagery: Esri World Imagery (satellite / aerial photos). Terrain heights: AWS open terrain tiles.
+ *  - Engine: MapLibre GL JS, loaded the first time the card is opened (vendor/maplibre).
+ *  - ADS-B gives position, height, track and speed, not pitch or bank. Between fixes (every few
+ *    seconds) the aircraft is moved along its track at its ground speed, and the bank in turns is
+ *    estimated from how fast the track is changing, so the view moves smoothly and leans in turns.
+ *  - The imagery is daytime photography; after sunset the view is dimmed to suit the time of day.
+ *
+ * Used by aircraft.js:  HOSAC_AircraftView.open(container, ac) · .update(ac, signalLost) · .close()
+ */
+(function () {
+  "use strict";
+
+  const MAPLIBRE_JS = "vendor/maplibre/maplibre-gl.js";
+  const MAPLIBRE_CSS = "vendor/maplibre/maplibre-gl.css";
+  const IMAGERY_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+  const IMAGERY_CREDIT = "Imagery © Esri, Maxar, Earthstar Geographics";
+  const TERRAIN_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+  const TERRAIN_CREDIT = "Terrain: Mapzen / AWS Open Data";
+
+  const FT_TO_M = 0.3048;
+  const KT_TO_MS = 0.514444;
+  const LOOK_RETURN_MS = 4000;    // after dragging, drift back to the chosen direction after this long
+  const BLEND_MS = 1500;          // a new fix is blended in over this long instead of jumping
+  const MAX_EXTRAPOLATE_S = 60;   // stop moving the aircraft on if no fix for this long
+  const MIN_CLEARANCE_M = 25;     // keep the camera at least this far above the ground
+
+  // Pitch is MapLibre's: 0 = straight down, 90 = level with the horizon.
+  const VIEWS = {
+    forward: { label: "Forward", yaw: 0, pitch: 80, fov: 62, bank: true },
+    left: { label: "Left", yaw: -90, pitch: 74, fov: 55, bank: false },
+    right: { label: "Right", yaw: 90, pitch: 74, fov: 55, bank: false },
+    down: { label: "Down", yaw: 0, pitch: 0, fov: 60, bank: false }
+  };
+  const VIEW_KEY = "hosac_ac_view_v1";
+
+  let libPromise = null;
+  let map = null;
+  let mapReady = false;
+  let root = null;          // our element inside the card's pane
+  let host = null;          // the card's pane
+  let rafId = 0;
+  let running = false;
+  let viewName = "forward";
+  try { viewName = VIEWS[localStorage.getItem(VIEW_KEY)] ? localStorage.getItem(VIEW_KEY) : "forward"; } catch (_) {}
+
+  // Aircraft state
+  let currentHex = null;
+  let fix = null;           // { lat, lon, altM, onGround, gsMs, track, t } latest fix
+  let blendFrom = null;     // { lat, lon, altM, track, t } where the camera was when the fix arrived
+  let lastTrackSample = null; // { track, t } for turn-rate
+  let bankDeg = 0;
+  let signalLost = false;
+
+  // Look-around offsets from dragging
+  let lookYaw = 0, lookPitch = 0, lookReleasedAt = 0, dragging = false;
+
+  // ---------- small helpers ----------
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const norm360 = (d) => ((d % 360) + 360) % 360;
+  const angDiff = (a, b) => ((b - a + 540) % 360) - 180; // shortest signed a -> b
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function movePoint(lat, lon, bearingDeg, distM) {
+    const R = 6371008.8;
+    const br = bearingDeg * Math.PI / 180;
+    const la1 = lat * Math.PI / 180, lo1 = lon * Math.PI / 180, d = distM / R;
+    const la2 = Math.asin(Math.sin(la1) * Math.cos(d) + Math.cos(la1) * Math.sin(d) * Math.cos(br));
+    const lo2 = lo1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(la1), Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+    return { lat: la2 * 180 / Math.PI, lon: ((lo2 * 180 / Math.PI + 540) % 360) - 180 };
+  }
+
+  // Sun height above the horizon in degrees (simple formula; good to a degree or so).
+  function sunElevation(lat, lon, date) {
+    const rad = Math.PI / 180;
+    const d = date.getTime() / 86400000 - 10957.5; // days since J2000
+    const g = (357.529 + 0.98560028 * d) * rad;
+    const q = 280.459 + 0.98564736 * d;
+    const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad;
+    const e = (23.439 - 0.00000036 * d) * rad;
+    const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+    const dec = Math.asin(Math.sin(e) * Math.sin(L));
+    const gmst = norm360(280.46061837 + 360.98564736629 * d);
+    const ha = (gmst + lon) * rad - ra;
+    return Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(ha)) / rad;
+  }
+
+  // ---------- loading MapLibre ----------
+  function loadLib() {
+    if (window.maplibregl) return Promise.resolve(window.maplibregl);
+    if (libPromise) return libPromise;
+    libPromise = new Promise((resolve, reject) => {
+      if (!document.querySelector(`link[href="${MAPLIBRE_CSS}"]`)) {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = MAPLIBRE_CSS;
+        document.head.appendChild(link);
+      }
+      const s = document.createElement("script");
+      s.src = MAPLIBRE_JS;
+      s.onload = () => (window.maplibregl ? resolve(window.maplibregl) : reject(new Error("MapLibre did not load")));
+      s.onerror = () => reject(new Error("MapLibre did not load"));
+      document.head.appendChild(s);
+    }).catch((err) => { libPromise = null; throw err; });
+    return libPromise;
+  }
+
+  // ---------- UI ----------
+  function ensureStyles() {
+    if (document.getElementById("hosac-acview-styles")) return;
+    const st = document.createElement("style");
+    st.id = "hosac-acview-styles";
+    st.textContent = `
+      .acv-root { position:absolute; inset:0; background:#0b1220; overflow:hidden; touch-action:none; }
+      .acv-root .acv-map { position:absolute; inset:0; width:100%; height:100%; } /* beats maplibre-gl.css position:relative */
+      .acv-map .maplibregl-ctrl-attrib { font-size:9px; background:rgba(15,23,42,.55); color:#cbd5e1; }
+      .acv-map .maplibregl-ctrl-attrib a { color:#cbd5e1; }
+      .acv-dim { position:absolute; inset:0; pointer-events:none; background:#020617; opacity:0; transition:opacity 1s; }
+      .acv-views { position:absolute; top:10px; left:50%; transform:translateX(-50%); display:flex; gap:6px; z-index:3; }
+      .acv-views button { min-height:40px; min-width:72px; padding:6px 14px; border-radius:999px; border:2px solid rgba(248,250,252,.45);
+        background:rgba(15,23,42,.72); color:#f8fafc; font:700 14px/1 system-ui,-apple-system,sans-serif; cursor:pointer; touch-action:manipulation; }
+      .acv-views button.on { background:#ea580c; border-color:#fdba74; }
+      .acv-hud { position:absolute; left:10px; bottom:26px; z-index:3; display:flex; gap:8px; pointer-events:none; }
+      .acv-hud div { background:rgba(15,23,42,.72); color:#f8fafc; border-radius:8px; padding:5px 9px; font:700 13px/1.15 ui-monospace,Menlo,Consolas,monospace; }
+      .acv-hud small { display:block; font:600 9px/1 system-ui,sans-serif; letter-spacing:.08em; color:#94a3b8; margin-bottom:2px; }
+      .acv-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px;
+        color:#cbd5e1; font:600 14px/1.4 system-ui,sans-serif; z-index:2; pointer-events:none; }
+      .acv-lost { position:absolute; top:58px; left:50%; transform:translateX(-50%); z-index:3; background:rgba(127,29,29,.85); color:#fee2e2;
+        border-radius:6px; padding:4px 10px; font:700 12px/1.2 system-ui,sans-serif; display:none; }
+      .acv-reticle { position:absolute; left:50%; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px; z-index:2; pointer-events:none;
+        border:2px solid rgba(250,204,21,.85); border-radius:50%; display:none; }
+      .acv-reticle::after { content:""; position:absolute; left:50%; top:50%; width:4px; height:4px; margin:-2px 0 0 -2px; background:rgba(250,204,21,.95); border-radius:50%; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function buildUi(container) {
+    ensureStyles();
+    host = container;
+    root = document.createElement("div");
+    root.className = "acv-root";
+    root.innerHTML = `
+      <div class="acv-map"></div>
+      <div class="acv-dim"></div>
+      <div class="acv-reticle"></div>
+      <div class="acv-msg">Loading view from the aircraft…</div>
+      <div class="acv-views" role="group" aria-label="View direction">
+        ${Object.entries(VIEWS).map(([k, v]) => `<button type="button" data-acv-view="${k}">${esc(v.label)}</button>`).join("")}
+      </div>
+      <div class="acv-lost">SIGNAL LOST — position estimated</div>
+      <div class="acv-hud">
+        <div><small>ALT</small><span data-acv="alt">—</span></div>
+        <div><small>GS</small><span data-acv="gs">—</span></div>
+        <div><small>HDG</small><span data-acv="hdg">—</span></div>
+      </div>`;
+    container.appendChild(root);
+    root.querySelectorAll("[data-acv-view]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setView(b.getAttribute("data-acv-view"));
+      });
+    });
+    syncViewButtons();
+    bindLook();
+  }
+
+  function syncViewButtons() {
+    if (!root) return;
+    root.querySelectorAll("[data-acv-view]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-acv-view") === viewName));
+    const ret = root.querySelector(".acv-reticle");
+    if (ret) ret.style.display = viewName === "down" ? "block" : "none";
+  }
+
+  function setView(name) {
+    if (!VIEWS[name]) return;
+    viewName = name;
+    lookYaw = 0; lookPitch = 0;
+    try { localStorage.setItem(VIEW_KEY, name); } catch (_) {}
+    syncViewButtons();
+    if (map) map.setVerticalFieldOfView(VIEWS[name].fov);
+  }
+
+  function showMsg(text) {
+    const m = root && root.querySelector(".acv-msg");
+    if (!m) return;
+    m.textContent = text || "";
+    m.style.display = text ? "flex" : "none";
+  }
+
+  // Drag to look around (one finger / mouse). Drifts back after LOOK_RETURN_MS.
+  function bindLook() {
+    let last = null;
+    root.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".acv-views")) return;
+      dragging = true;
+      last = { x: e.clientX, y: e.clientY };
+      try { root.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    root.addEventListener("pointermove", (e) => {
+      if (!dragging || !last) return;
+      const w = Math.max(200, root.clientWidth);
+      const degPerPx = (VIEWS[viewName].fov * (root.clientWidth / Math.max(1, root.clientHeight))) / w;
+      lookYaw = clamp(lookYaw - (e.clientX - last.x) * degPerPx, -180, 180);
+      lookPitch = clamp(lookPitch + (e.clientY - last.y) * degPerPx, -80, 60);
+      last = { x: e.clientX, y: e.clientY };
+    });
+    const end = () => { if (dragging) { dragging = false; last = null; lookReleasedAt = performance.now(); } };
+    root.addEventListener("pointerup", end);
+    root.addEventListener("pointercancel", end);
+  }
+
+  // ---------- map ----------
+  async function ensureMap(lat, lon) {
+    if (map) return map;
+    const maplibregl = await loadLib();
+    const el = root.querySelector(".acv-map");
+    map = new maplibregl.Map({
+      container: el,
+      interactive: false,
+      attributionControl: { compact: true },
+      maxPitch: 179,
+      minZoom: 0,
+      maxZoom: 18,
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
+      maxTileCacheSize: 300,
+      fadeDuration: 0,
+      center: [lon, lat],
+      zoom: 11,
+      style: {
+        version: 8,
+        sources: {
+          imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: 256, maxzoom: 18, attribution: IMAGERY_CREDIT },
+          terrain: { type: "raster-dem", tiles: [TERRAIN_TILES], tileSize: 256, maxzoom: 13, encoding: "terrarium", attribution: TERRAIN_CREDIT }
+        },
+        layers: [
+          { id: "bg", type: "background", paint: { "background-color": "#1e293b" } },
+          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 0 } }
+        ],
+        terrain: { source: "terrain", exaggeration: 1 },
+        sky: {
+          "sky-color": "#5b9bd5",
+          "horizon-color": "#dbe8f5",
+          "fog-color": "#c9d9ea",
+          "sky-horizon-blend": 0.6,
+          "horizon-fog-blend": 0.7,
+          "fog-ground-blend": 0.75,
+          "atmosphere-blend": 0.8
+        }
+      }
+    });
+    map.setVerticalFieldOfView(VIEWS[viewName].fov);
+    map.on("load", () => { mapReady = true; showMsg(""); });
+    map.on("error", (e) => {
+      // Missing tiles at the edge of coverage are normal; only report if nothing has loaded.
+      if (!mapReady) showMsg("The satellite view couldn't load. Check the internet connection.");
+      if (window.console && e && e.error) console.debug("aircraft view:", e.error.message || e.error);
+    });
+    return map;
+  }
+
+  // ---------- aircraft position ----------
+  function readAc(ac) {
+    const lat = Number(ac && ac.lat), lon = Number(ac && ac.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const onGround = ac.alt_baro === "ground";
+    let altFt = Number(ac.alt_geom);
+    if (!Number.isFinite(altFt)) altFt = Number(ac.alt_baro);
+    const gs = Number(ac.gs);
+    const track = Number.isFinite(Number(ac.track)) ? Number(ac.track) : (Number.isFinite(Number(ac.true_heading)) ? Number(ac.true_heading) : null);
+    const seen = Number(ac.seen_pos);
+    return {
+      lat, lon, onGround,
+      altM: onGround ? null : (Number.isFinite(altFt) ? altFt * FT_TO_M : null),
+      altFt: onGround ? 0 : (Number.isFinite(Number(ac.alt_baro)) ? Number(ac.alt_baro) : (Number.isFinite(altFt) ? altFt : null)),
+      gsMs: Number.isFinite(gs) ? gs * KT_TO_MS : 0,
+      gsKt: Number.isFinite(gs) ? gs : null,
+      track,
+      // When this position was actually measured (seen_pos = seconds ago at fetch time).
+      t: performance.now() - (Number.isFinite(seen) ? clamp(seen, 0, 30) * 1000 : 0)
+    };
+  }
+
+  // Where the aircraft is now, moved on from the last fix along its track.
+  function predicted(now) {
+    if (!fix) return null;
+    const dt = clamp((now - fix.t) / 1000, 0, MAX_EXTRAPOLATE_S);
+    const track = fix.track == null ? 0 : fix.track;
+    const p = fix.gsMs > 1 ? movePoint(fix.lat, fix.lon, track, fix.gsMs * dt) : { lat: fix.lat, lon: fix.lon };
+    return { lat: p.lat, lon: p.lon, altM: fix.altM, track };
+  }
+
+  function cameraState(now) {
+    const p = predicted(now);
+    if (!p) return null;
+    if (!blendFrom) return p;
+    const k = clamp((now - blendFrom.t) / BLEND_MS, 0, 1);
+    const e = k * k * (3 - 2 * k); // smooth step
+    if (k >= 1) { blendFrom = null; return p; }
+    return {
+      lat: blendFrom.lat + (p.lat - blendFrom.lat) * e,
+      lon: blendFrom.lon + (p.lon - blendFrom.lon) * e,
+      altM: blendFrom.altM == null || p.altM == null ? p.altM : blendFrom.altM + (p.altM - blendFrom.altM) * e,
+      track: norm360(blendFrom.track + angDiff(blendFrom.track, p.track) * e)
+    };
+  }
+
+  // ---------- render loop ----------
+  let lastDimCheck = 0;
+  let lastDraw = 0;
+  const FRAME_MS = 1000 / 30; // 30 frames a second is smooth enough and halves the work for the tablet
+  function frame(now) {
+    if (!running) return;
+    rafId = requestAnimationFrame(frame);
+    if (!map || !mapReady) return;
+    if (now - lastDraw < FRAME_MS - 2) return;
+    lastDraw = now;
+    const cam = cameraState(now);
+    if (!cam) return;
+
+    // Height: GPS height if known, else pressure height; never below the ground.
+    const ground = map.queryTerrainElevation ? (map.queryTerrainElevation([cam.lon, cam.lat]) || 0) : 0;
+    let alt = cam.altM == null ? ground + (fix && fix.onGround ? 3 : 300) : cam.altM;
+    alt = Math.max(alt, ground + (fix && fix.onGround ? 3 : MIN_CLEARANCE_M));
+
+    // Let a drag drift back.
+    if (!dragging && (lookYaw || lookPitch) && now - lookReleasedAt > LOOK_RETURN_MS) {
+      lookYaw *= 0.92; lookPitch *= 0.92;
+      if (Math.abs(lookYaw) < 0.2 && Math.abs(lookPitch) < 0.2) { lookYaw = 0; lookPitch = 0; }
+    }
+
+    const v = VIEWS[viewName];
+    const bearing = norm360(cam.track + v.yaw + lookYaw);
+    const pitch = clamp(v.pitch + lookPitch, 0, 100);
+    const roll = v.bank ? -bankDeg : 0;
+    try {
+      const opts = map.calculateCameraOptionsFromCameraLngLatAltRotation([cam.lon, cam.lat], alt, bearing, pitch, roll);
+      map.jumpTo(opts);
+    } catch (_) { /* a camera position MapLibre can't make (e.g. far below sea level): skip this frame */ }
+
+    if (now - lastDimCheck > 30000) {
+      lastDimCheck = now;
+      const el = root.querySelector(".acv-dim");
+      const sun = sunElevation(cam.lat, cam.lon, new Date());
+      // Full brightness above 6°, darkest (75%) once the sun is 12° below the horizon.
+      if (el) el.style.opacity = String(clamp((6 - sun) / 18, 0, 1) * 0.75);
+    }
+  }
+
+  function updateHud(f) {
+    if (!root || !f) return;
+    const set = (k, v) => { const el = root.querySelector(`[data-acv="${k}"]`); if (el) el.textContent = v; };
+    set("alt", f.onGround ? "GND" : (f.altFt != null ? `${Math.round(f.altFt).toLocaleString()} ft` : "—"));
+    set("gs", f.gsKt != null ? `${Math.round(f.gsKt)} kt` : "—");
+    set("hdg", f.track != null ? `${String(Math.round(norm360(f.track))).padStart(3, "0")}°` : "—");
+  }
+
+  // ---------- public API ----------
+  async function open(container, ac) {
+    if (!container) return;
+    if (!root || host !== container || !container.contains(root)) {
+      if (root && root.parentNode) root.parentNode.removeChild(root);
+      if (map) { try { map.remove(); } catch (_) {} map = null; mapReady = false; }
+      buildUi(container);
+    }
+    const hex = String((ac && (ac.hex || ac.r || ac.flight)) || "").trim().toLowerCase();
+    if (hex !== currentHex) {
+      currentHex = hex;
+      fix = null; blendFrom = null; lastTrackSample = null; bankDeg = 0;
+      lookYaw = 0; lookPitch = 0;
+    }
+    update(ac, false);
+    if (!fix) { showMsg("No position for this aircraft yet."); }
+    running = true;
+    cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(frame);
+    try {
+      await ensureMap(fix ? fix.lat : 51.7, fix ? fix.lon : -2.5);
+      if (map) setTimeout(() => map && map.resize(), 80);
+    } catch (err) {
+      showMsg("The 3D view couldn't start on this device.");
+    }
+  }
+
+  function update(ac, lost) {
+    signalLost = Boolean(lost);
+    const lostEl = root && root.querySelector(".acv-lost");
+    if (lostEl) lostEl.style.display = signalLost ? "block" : "none";
+    const f = readAc(ac);
+    if (!f) return;
+    updateHud(f);
+    // Same fix as before (the card is refreshed more often than new positions arrive).
+    if (fix && f.lat === fix.lat && f.lon === fix.lon && f.altM === fix.altM && f.track === fix.track) return;
+    const now = performance.now();
+    if (fix) {
+      const cur = cameraState(now);
+      if (cur) blendFrom = { lat: cur.lat, lon: cur.lon, altM: cur.altM, track: cur.track, t: now };
+    }
+    if (f.track == null) f.track = fix ? fix.track : 0;
+
+    // Bank from turn rate: tan(bank) = v * turnRate / g. Smoothed, limited to ±35°.
+    if (lastTrackSample && f.track != null && f.gsMs > 20) {
+      const dt = (f.t - lastTrackSample.t) / 1000;
+      if (dt > 0.5 && dt < 30) {
+        const rate = angDiff(lastTrackSample.track, f.track) / dt * Math.PI / 180; // rad/s
+        const target = clamp(Math.atan(f.gsMs * rate / 9.81) * 180 / Math.PI, -35, 35);
+        bankDeg = bankDeg * 0.5 + target * 0.5;
+      }
+    } else if (f.gsMs <= 20) {
+      bankDeg = 0;
+    }
+    lastTrackSample = { track: f.track, t: f.t };
+    fix = f;
+    if (mapReady) showMsg("");
+  }
+
+  function close() {
+    running = false;
+    cancelAnimationFrame(rafId);
+    dragging = false;
+  }
+
+  window.HOSAC_AircraftView = { open, update, close, setView };
+})();

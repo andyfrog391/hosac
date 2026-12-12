@@ -1,4 +1,4 @@
-// HOSAC roads worker (hosac-roads) v0.1
+// HOSAC roads worker (hosac-roads) v0.5
 // Unplanned road and lane closures (accidents, breakdowns, emergencies) near you, from the
 // National Highways Road and Lane Closures data service (DATEX II v3.4), free under the Open
 // Government Licence. Covers England's strategic road network: motorways and major A-roads.
@@ -13,7 +13,7 @@
 // National Highways allow 10 calls a minute per key; the national list is cached for 3 minutes
 // and shared by every request, so HOSAC uses at most a handful of calls every 3 minutes.
 
-const VERSION = "0.1";
+const VERSION = "0.5";
 const API = "https://api.data.nationalhighways.co.uk/roads/v2.0/closures";
 const UA = "HOSAC road incidents display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 const TTL_MS = 3 * 60 * 1000;
@@ -110,6 +110,15 @@ function points(node) {
       if (b === "longitude") lo = Number(textOf(v));
     }
     if (Number.isFinite(la) && Number.isFinite(lo) && Math.abs(la) <= 90 && Math.abs(lo) <= 180 && pts.length < 400) pts.push([la, lo]);
+    // GML line strings (what National Highways sends): "posList" = "lat lon lat lon ..." in EPSG:4326.
+    for (const [k, v] of Object.entries(o)) {
+      if (bare(k) !== "posList") continue;
+      const dim = Number(textOf(o.srsDimension)) || 2;
+      const n = String(textOf(v) || "").trim().split(/[\s,]+/).map(Number);
+      for (let i = 0; i + 1 < n.length && pts.length < 400; i += dim) {
+        if (Number.isFinite(n[i]) && Number.isFinite(n[i + 1]) && Math.abs(n[i]) <= 90 && Math.abs(n[i + 1]) <= 180) pts.push([n[i], n[i + 1]]);
+      }
+    }
   });
   // GeoJSON-style coordinates, in case the service sends any
   for (const c of findAll(node, "coordinates", 5)) {
@@ -143,18 +152,26 @@ const CAUSE_TEXT = {
 };
 const nice = (s) => String(s || "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 
-function normalise({ r, sitId, situation }) {
+function normalise({ r: rec, sitId, situation }) {
+  // Records arrive wrapped by their type, e.g. { sitRoadOrCarriagewayOrLaneManagement: {...} }.
+  let r = rec, typeKey = null;
+  const ks = Object.keys(rec);
+  if (ks.length === 1 && rec[ks[0]] && typeof rec[ks[0]] === "object" && !Array.isArray(rec[ks[0]])) { typeKey = ks[0]; r = rec[ks[0]]; }
   const pts = points(r);
   if (!pts.length) return null;
-  const typeRaw = r["@xsi:type"] || r["xsi:type"] || r.type || r["@type"] || Object.keys(r).find((k) => /Management|Closure|Obstruction|Accident/.test(k)) || "";
-  const causeRaw = textOf(first(r, "causeType")) || textOf(first(r, "detailedCauseType")) || "";
+  const typeRaw = (typeKey && typeKey.replace(/^(sit|loc|com)(?=[A-Z])/, "")) || r["@xsi:type"] || r["xsi:type"] || r.type || r["@type"] || Object.keys(r).find((k) => /Management|Closure|Obstruction|Accident/.test(k)) || "";
+  // causeType is often just the record type again; the detailed cause says more when present.
+  const generic = (x) => !x || /^roadorcarriagewayorlanemanagement$|^other$|^unknown$/i.test(String(x).replace(/[^a-z]/gi, ""));
+  const c1 = textOf(first(r, "causeType")), c2 = textOf(first(r, "detailedCauseType"));
+  const causeRaw = (!generic(c2) && c2) || (!generic(c1) && c1) || "";
   const mgmt = findAll(r, "roadOrCarriagewayOrLaneManagementType", 3).map(textOf).filter(Boolean);
   const laneStatus = findAll(r, "laneStatus", 6).map(textOf).filter(Boolean);
   const allText = JSON.stringify(r).toLowerCase();
   const fullClosure = /roadclosed|carriagewayclosures|carriagewayclosed|roadclosure/.test(mgmt.join(" ").toLowerCase() + " " + allText.slice(0, 20000));
   const comments = findAll(r, "generalPublicComment", 4).map(textOf).filter(Boolean);
+  const where = textOf(first(r, "locationDescription"));
   const roadName = textOf(first(r, "roadName")) || textOf(first(r, "roadNumber")) || textOf(first(situation, "roadName")) || textOf(first(situation, "roadNumber"));
-  const direction = textOf(first(r, "directionBoundOnLinearSection")) || textOf(first(r, "carriageway")) || textOf(first(r, "directionRelativeOnLinearSection")) || textOf(first(r, "direction"));
+  const direction = textOf(first(r, "directionOnLinearSection")) || textOf(first(r, "directionBoundOnLinearSection")) || textOf(first(r, "carriageway")) || textOf(first(r, "directionRelativeOnLinearSection")) || textOf(first(r, "direction"));
   const start = textOf(first(r, "overallStartTime"));
   const end = textOf(first(r, "overallEndTime"));
   const status = textOf(first(r, "validityStatus"));
@@ -162,7 +179,7 @@ function normalise({ r, sitId, situation }) {
   const severity = textOf(first(r, "severity"));
   const causeKey = causeRaw.replace(/[^a-z]/gi, "").toLowerCase();
   return {
-    id: String(r.id || r["@id"] || sitId || `${pts[0][0].toFixed(4)},${pts[0][1].toFixed(4)}`),
+    id: String(r.idG || r.id || r["@id"] || sitId || `${pts[0][0].toFixed(4)},${pts[0][1].toFixed(4)}`),
     road: roadName ? String(roadName).trim() : null,
     direction: direction ? nice(direction) : null,
     cause: CAUSE_TEXT[causeKey] || (causeRaw ? nice(causeRaw) : null),
@@ -171,6 +188,7 @@ function normalise({ r, sitId, situation }) {
     lanes: laneStatus.slice(0, 6).map(nice),
     fullClosure,
     comment: comments.join(" ").replace(/\s+/g, " ").trim().slice(0, 400) || null,
+    where: where ? String(where).replace(/\s+/g, " ").trim().slice(0, 200) : null,
     severity: severity || null,
     status: status || null,
     start: start || created || null,
@@ -187,7 +205,12 @@ function thin(pts, n) {
 }
 
 function nextCursor(res, data) {
-  for (const h of ["pageCursor", "x-page-cursor", "x-next-page-cursor", "nextPageCursor"]) { const v = res.headers.get(h); if (v) return v; }
+  for (const h of ["x-next", "pageCursor", "x-page-cursor", "x-next-page-cursor", "nextPageCursor"]) {
+    const v = res.headers.get(h);
+    if (!v) continue;
+    const m = /[?&]pageCursor=([^&]+)/i.exec(v); // the header may hold the whole next-page address
+    return m ? decodeURIComponent(m[1]) : v;
+  }
   const link = res.headers.get("link");
   if (link) { const m = /[?&]pageCursor=([^&>]+)[^>]*>;\s*rel="?next/i.exec(link); if (m) return decodeURIComponent(m[1]); }
   for (const k of ["nextPageCursor", "pageCursor", "nextCursor"]) { const v = first(data, k); if (v && typeof v !== "object") return String(v); }
@@ -198,7 +221,7 @@ async function nhGet(env, url) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(url, { headers: { "Ocp-Apim-Subscription-Key": env.NH_API_KEY, Accept: "application/json", "User-Agent": UA }, signal: ctl.signal });
+    const res = await fetch(url, { headers: { "Ocp-Apim-Subscription-Key": env.NH_API_KEY, Accept: "application/json", "X-Response-MediaType": "application/json", "X-Data-Format": "DATEXII", "User-Agent": UA }, signal: ctl.signal });
     const text = await res.text();
     if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`), { status: res.status });
     let data;
@@ -209,7 +232,7 @@ async function nhGet(env, url) {
 
 function windowParams() {
   const now = Date.now();
-  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 19); // 'YYYY-MM-DDThh:mm:ss' (UTC), as the API requires
   return `closureType=unplanned&startDateTime=${encodeURIComponent(iso(now - 12 * 3600e3))}&endDateTime=${encodeURIComponent(iso(now + 3600e3))}`;
 }
 

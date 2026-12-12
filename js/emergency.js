@@ -121,7 +121,7 @@
       label: r.fullClosure ? `Closed${r.cause ? ` · ${r.cause}` : ""}` : (r.cause || r.kind || "Incident"),
       closed: r.fullClosure, lat: r.lat, lon: r.lon, line: r.line, km: Number(r.km) || kmBetween(home().lat, home().lon, r.lat, r.lon),
       detail: [r.lanes && r.lanes.length ? r.lanes.slice(0, 3).join(", ") : "", r.start ? `since ${new Date(r.start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""].filter(Boolean).join(" · "),
-      comment: r.comment
+      comment: [r.where, r.comment].filter(Boolean).join(" · ") || null
     })).sort((a, b) => b.closed - a.closed || a.km - b.km);
   }
   // What counts as "active" for the strip: emergency aircraft, rescue boats on the move or beacons,

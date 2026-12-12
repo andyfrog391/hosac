@@ -126,7 +126,7 @@
   // ---------- state ----------
   const prefs = Object.assign(
     { mode: "point", vis: "eye", lines: true, labels: true, aircraft: true, sats: true, red: true, chartAz: 180, chartAlt: 35, chartFov: CHART_FOV_DEFAULT, pointFov: POINT_FOV_DEFAULT,
-      windowAz: 180, windowAlt: 30, windowFov: WINDOW_FOV_DEFAULT, windowSet: false },
+      windowAz: 180, windowAlt: 30, windowFov: WINDOW_FOV_DEFAULT, windowSet: false, satGroup: "none" },
     (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (_) { return {}; } })()
   );
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (_) {} };
@@ -285,7 +285,19 @@
   };
   const SAT_STD_DEFAULT = 3.5;          // typical brightness of the "visual" group, for estimates
 
-  let sats = [];                        // { id, name, rec, info, epochMs }
+  let sats = [];                        // { id, name, rec, info, epochMs, group } — bright list + chosen group
+  let baseSats = [];                    // the "visual" group: ~150 brightest (always loaded)
+  let groupSats = [];                   // the extra group picked in the satellite panel (optional)
+  // Extra CelesTrak groups (Starlink deliberately left out: ~7,000 satellites is too heavy for the tablet).
+  const SAT_GROUPS = {
+    none: { label: "Bright only" },
+    stations: { label: "Space stations", celestrak: "stations", color: "#fde68a", sub: "Space station or visiting spacecraft" },
+    gnss: { label: "Navigation (GPS, Galileo…)", celestrak: "gnss", color: "#86efac", sub: "Navigation satellite (GPS, Galileo, GLONASS or BeiDou)" },
+    weather: { label: "Weather", celestrak: "weather", color: "#7dd3fc", sub: "Weather satellite" },
+    amateur: { label: "Amateur radio", celestrak: "amateur", color: "#f9a8d4", sub: "Amateur radio satellite" },
+    science: { label: "Science", celestrak: "science", color: "#c4b5fd", sub: "Science satellite" }
+  };
+  const groupTried = {};
   let satAt = 0, satList = [], satSunEci = null, satSunAt = 0, satsMoving = false;
   let tleLoading = false, tleLoadedAt = 0, tleTriedAt = 0;
   const passesById = new Map();         // id -> { at, lat, lon, list, busy }
@@ -312,7 +324,7 @@
     if (!S || tleLoading) return;
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem(TLE_KEY) || "null"); } catch (_) {}
-    if (!sats.length && cached && cached.text) { sats = parseTles(cached.text); tleLoadedAt = cached.at || 0; satAt = 0; dirty = true; }
+    if (!baseSats.length && cached && cached.text) { baseSats = parseTles(cached.text); mergeSats(); tleLoadedAt = cached.at || 0; satAt = 0; dirty = true; }
     if (!force && cached && cached.text && Date.now() - cached.at < TLE_MAX_AGE_MS) return;
     if (!force && Date.now() - tleTriedAt < 30 * 60e3) return; // failed recently: don't hammer CelesTrak
     tleTriedAt = Date.now();
@@ -323,7 +335,8 @@
       const text = await res.text();
       const parsed = parseTles(text);
       if (parsed.length < 5) throw new Error("no TLEs in reply");
-      sats = parsed;
+      baseSats = parsed;
+      mergeSats();
       tleLoadedAt = Date.now();
       try { localStorage.setItem(TLE_KEY, JSON.stringify({ at: tleLoadedAt, text })); } catch (_) {}
       passesById.clear();
@@ -333,6 +346,43 @@
       console.warn("Live Sky: satellite data download failed, using saved copy", err);
     } finally {
       tleLoading = false;
+    }
+  }
+
+  // Bright list plus the chosen group's satellites (each satellite once).
+  function mergeSats() {
+    const g = SAT_GROUPS[prefs.satGroup] && prefs.satGroup !== "none" ? prefs.satGroup : null;
+    const byId = new Map();
+    for (const x of baseSats) byId.set(x.id, Object.assign(x, { group: null }));
+    if (g) for (const x of groupSats) byId.set(x.id, Object.assign(byId.get(x.id) || x, { group: g }));
+    sats = [...byId.values()];
+    satAt = 0;
+    tonight.at = 0;
+    dirty = true;
+  }
+
+  // Load a CelesTrak group (cached for 8 h; CelesTrak asks for at most one download every 2 h).
+  async function loadGroup(g) {
+    groupSats = [];
+    const def = SAT_GROUPS[g];
+    if (!S || !def || !def.celestrak) { mergeSats(); return; }
+    const key = `${TLE_KEY}_${def.celestrak}`;
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem(key) || "null"); } catch (_) {}
+    if (cached && cached.text) { groupSats = parseTles(cached.text); mergeSats(); }
+    if (cached && cached.text && Date.now() - cached.at < TLE_MAX_AGE_MS) return;
+    if (Date.now() - (groupTried[g] || 0) < 30 * 60e3) return;
+    groupTried[g] = Date.now();
+    try {
+      const res = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${encodeURIComponent(def.celestrak)}&FORMAT=tle`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const parsed = parseTles(text);
+      if (!parsed.length) throw new Error("no TLEs in reply");
+      try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), text })); } catch (_) {}
+      if (prefs.satGroup === g) { groupSats = parsed; mergeSats(); }
+    } catch (err) {
+      console.warn(`Live Sky: ${def.label} satellites didn't download`, err);
     }
   }
 
@@ -405,9 +455,9 @@
 
   // Passes over the next few days, sampled every 30 s. A pass is "visible" while the
   // satellite is sunlit, at least 10° up, and the observer's sky is dark.
-  async function computePasses(sat, fromMs) {
+  async function computePasses(sat, fromMs, hours) {
     const obs = observerEcf();
-    const end = fromMs + PASS_HOURS * 3600e3;
+    const end = fromMs + (hours || PASS_HOURS) * 3600e3;
     const list = [];
     let cur = null, sunEci = null, sunAt = -Infinity, n = 0;
     for (let t = fromMs; t <= end; t += PASS_STEP_MS) {
@@ -460,8 +510,48 @@
   }
 
   const satLabel = (sat) => (sat.info ? sat.info.label : sat.name);
+
+  // Tonight's visible passes for every loaded satellite, worked out in the background (the next
+  // 12 hours, refreshed every 30 minutes). Only passes a person could see: sunlit, dark sky,
+  // at least 15° up and bright enough for the current Naked eye / Telescope setting.
+  const TONIGHT_HOURS = 12;
+  const tonight = { at: 0, busy: false, list: null, done: 0, total: 0, lat: null, lon: null };
+  function getTonight() {
+    const now = Date.now();
+    const { lat, lon } = getObserverCoords();
+    const stale = now - tonight.at > 30 * 60e3 || tonight.lat == null || Math.abs(tonight.lat - lat) > 0.2 || Math.abs(tonight.lon - lon) > 0.2;
+    if (stale && !tonight.busy && S && sats.length) {
+      tonight.busy = true;
+      tonight.at = now;
+      tonight.lat = lat;
+      tonight.lon = lon;
+      const list = [];
+      const todo = sats.slice();
+      tonight.done = 0;
+      tonight.total = todo.length;
+      (async () => {
+        for (const sat of todo) {
+          try {
+            const passes = await computePasses(sat, now, TONIGHT_HOURS);
+            for (const p of passes) {
+              if (p.visible && p.visMaxEl >= 15) list.push({ sat, pass: p });
+            }
+            // Keep the ISS / named satellites' 3-day pass cache in step for free.
+          } catch (_) {}
+          tonight.done++;
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        list.sort((a, b) => a.pass.visStart - b.pass.visStart);
+        tonight.list = list;
+        tonight.busy = false;
+        dirty = true;
+      })();
+    }
+    return tonight.list ? tonight.list.filter((x) => x.pass.visEnd > now) : null;
+  }
   function satKindText(sat) {
     if (sat.info) return sat.info.sub;
+    if (sat.group && SAT_GROUPS[sat.group] && SAT_GROUPS[sat.group].sub && !/\b(R\/B|DEB)\b/.test(sat.name)) return SAT_GROUPS[sat.group].sub;
     if (/\bR\/B\b/.test(sat.name)) return "Spent rocket stage";
     if (/\bDEB\b/.test(sat.name)) return "Space debris";
     return "Satellite";
@@ -1463,7 +1553,9 @@
     if (prefs.mode === "window" && windowAlert && !pathIds.includes(windowAlert.sat.id)) pathIds.push(windowAlert.sat.id);
     for (const id of pathIds) {
       const list = getPasses(id);
-      const p = list && list.find((x) => x.start - now < 20 * 60e3 && x.end > now);
+      const isSelId = selected && selected.kind === "sat" && selected.key === id;
+      // The ISS: a pass in progress or due within 20 min. A chosen satellite: its next visible pass.
+      const p = list && (list.find((x) => x.start - now < 20 * 60e3 && x.end > now) || (isSelId ? list.find((x) => x.visible && x.end > now) : null));
       if (p) drawPassPath(p, id === ISS_ID ? "#fde68a" : "#bae6fd");
     }
 
@@ -1474,7 +1566,7 @@
       if (st.el < 0) continue;
       const isSel = selected && selected.kind === "sat" && selected.key === sat.id;
       const visibleNow = st.lit && darkSky;
-      if (!isSel && !sat.info) {
+      if (!isSel && !sat.info && !sat.group) {
         if (!visibleNow) continue;                                                       // can't be seen: skip
         if (prefs.vis === "eye" && (s.mag == null || s.mag > VIS.eye.starLimit)) continue; // too faint unaided
       }
@@ -1483,7 +1575,7 @@
       const p = project(v);
       if (!p || p[0] < -20 || p[0] > cssW + 20 || p[1] < -20 || p[1] > cssH + 20) continue;
       satsMoving = true;
-      const color = sat.info ? sat.info.color : "#f1f5f9";
+      const color = sat.info ? sat.info.color : sat.group && SAT_GROUPS[sat.group].color ? SAT_GROUPS[sat.group].color : "#f1f5f9";
       if (visibleNow) {
         const r = s.mag != null ? Math.max(1.6, Math.min(5, 3.2 - s.mag * 0.55)) : 2;
         ctx.fillStyle = color;
@@ -1507,7 +1599,7 @@
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
-      if (isSel || (prefs.labels && (sat.info || visibleNow))) {
+      if (isSel || (prefs.labels && (sat.info || visibleNow || (sat.group && satList.length < 60)))) {
         ctx.font = sat.info ? "700 12px system-ui, sans-serif" : "600 10px system-ui, sans-serif";
         ctx.fillStyle = visibleNow ? color : "#94a3b8";
         const note = !st.lit ? " (in Earth's shadow)" : (!darkSky && sat.info ? " (sky too bright)" : "");
@@ -1775,6 +1867,7 @@
     drawSatellites(now, fov);
     if (clock.speed === 1) drawAircraft(); // aircraft are live data: hidden while the sky is sped up
     if (prefs.mode === "window") windowTick(now);
+    if (listOpen && Date.now() - listAt > 2000) renderSatList(false);
     drawSelectionRing();
     drawReticle();
     // (The brass compass was removed: Window mode's setup panel now does the lining up.)
@@ -1796,6 +1889,156 @@
       render(now);
     }
     rafId = requestAnimationFrame(loop);
+  }
+
+  // ---------- Satellite panel: tonight's passes, up now, groups ----------
+  let listOpen = false, listTab = "tonight", listAt = 0;
+
+  function lookAt(az, alt) {
+    // Chart mode turns to it; Point mode is wherever the tablet points; Window mode stays put.
+    if (prefs.mode === "chart") {
+      prefs.chartAz = az;
+      prefs.chartAlt = Math.max(5, Math.min(80, alt));
+      savePrefs();
+    }
+  }
+
+  function chooseSat(id, az, alt) {
+    selected = { kind: "sat", key: id };
+    if (Number.isFinite(az) && Number.isFinite(alt)) lookAt(az, alt);
+    dirty = true;
+    refreshInfo();
+  }
+
+  function renderSatList(force) {
+    const el = host && host.querySelector("#livesky-list");
+    if (!el) return;
+    listAt = Date.now();
+    if (!listOpen) { el.style.display = "none"; syncHud(); return; }
+    const now = Date.now();
+    const darkSky = sky.sunAlt < SAT_DARK_SUN_ALT;
+    const tab = (k, label) => `<button type="button" data-lst-tab="${k}" style="${BTN}${listTab === k ? BTN_ON : ""}margin:0 4px 0 0;padding:6px 10px;">${label}</button>`;
+    const groupOpts = Object.entries(SAT_GROUPS).map(([k, g]) => `<option value="${k}"${prefs.satGroup === k ? " selected" : ""}>${esc(g.label)}</option>`).join("");
+    let rows = "";
+    const eyeLimit = prefs.vis === "eye" ? 4.5 : 7;
+    if (listTab === "tonight") {
+      const list = getTonight();
+      if (!list) {
+        rows = `<div style="padding:10px;color:#f87171;">Working out tonight's passes… ${tonight.total ? `${tonight.done} of ${tonight.total} satellites` : ""}</div>`;
+      } else {
+        const shown = list.filter((x) => x.pass.mag == null || x.pass.mag <= eyeLimit).slice(0, 80);
+        rows = shown.length ? shown.map(({ sat, pass: p }) => {
+          const until = p.visStart - now;
+          const when = until <= 0 ? "<b style='color:#fca5a5;'>NOW</b>" : `${hhmm(p.visStart)} <span style="opacity:.7">in ${fmtCountdown(until)}</span>`;
+          const name = esc(satLabel(sat));
+          const dur = Math.max(1, Math.round((p.visEnd - p.visStart) / 60000));
+          return `<div data-lst-sat="${sat.id}" data-az="${p.visMaxAz}" data-alt="${p.visMaxEl}" style="padding:7px 10px;border-bottom:1px solid rgba(248,113,113,0.15);cursor:pointer;">
+            <div style="font-weight:800;color:#fff1f2;">${name}</div>
+            <div>${when} · ${dur} min · ${cardinal16(p.visStartAz)} → ${cardinal16(p.visEndAz)} · up to ${Math.round(p.visMaxEl)}°${p.mag != null ? ` · mag ${p.mag.toFixed(1)}` : ""}</div></div>`;
+        }).join("") : `<div style="padding:10px;">No passes bright enough to see in the next ${TONIGHT_HOURS} hours${prefs.vis === "eye" ? " (Telescope setting shows fainter ones)" : ""}.</div>`;
+        rows += `<div style="padding:8px 10px;font-size:11px;color:#f87171;">Times are when each one is sunlit, at least 15° up and your sky is dark. Lower mag = brighter.</div>`;
+      }
+    } else {
+      const up = satList.filter((x) => x.st.el > 0).map((x) => ({ x, vis: x.st.lit && darkSky }))
+        .sort((a, b) => (b.vis - a.vis) || ((a.x.mag == null ? 99 : a.x.mag) - (b.x.mag == null ? 99 : b.x.mag)) || (b.x.st.el - a.x.st.el));
+      rows = up.length ? up.slice(0, 120).map(({ x, vis }) => {
+        const st = x.st;
+        const state = vis ? (x.mag != null ? `visible · mag ${x.mag.toFixed(1)}` : "visible") : (!st.lit ? "in Earth's shadow" : "sky too bright");
+        return `<div data-lst-sat="${x.sat.id}" data-az="${st.az}" data-alt="${st.el}" style="padding:7px 10px;border-bottom:1px solid rgba(248,113,113,0.15);cursor:pointer;${vis ? "" : "opacity:.65;"}">
+          <div style="font-weight:800;color:#fff1f2;">${esc(satLabel(x.sat))}</div>
+          <div>${cardinal16(st.az)} · ${Math.round(st.el)}° up · ${Math.round(st.range).toLocaleString()} km · ${state}</div></div>`;
+      }).join("") : `<div style="padding:10px;">${sats.length ? "No satellites from this list are above your horizon right now." : "Satellite data is still loading…"}</div>`;
+    }
+    const html = `
+      <div style="padding:8px 10px;border-bottom:1px solid rgba(248,113,113,0.3);">
+        <div style="display:flex;align-items:center;margin-bottom:6px;">${tab("tonight", "🌙 Tonight")}${tab("up", `⬆ Up now (${satList.filter((x) => x.st.el > 0).length})`)}
+          <button type="button" data-lst-close style="margin-left:auto;background:none;border:0;color:#f87171;font-size:15px;cursor:pointer;" aria-label="Close">✕</button></div>
+        <label style="display:flex;align-items:center;gap:6px;">Also show
+          <select data-lst-group style="flex:1;background:#1c0a0a;color:#fecaca;border:1px solid rgba(248,113,113,0.45);border-radius:6px;padding:5px;font:inherit;">${groupOpts}</select></label>
+      </div>
+      <div data-lst-rows style="overflow-y:auto;flex:1;">${rows}</div>`;
+    if (el._html === html && !force) return;
+    const scroller = el.querySelector("[data-lst-rows]");
+    const keep = scroller ? scroller.scrollTop : 0;
+    el._html = html;
+    el.innerHTML = html;
+    el.style.display = "flex";
+    const sc = el.querySelector("[data-lst-rows]");
+    if (sc && !force) sc.scrollTop = keep;
+    el.querySelectorAll("[data-lst-tab]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); listTab = b.getAttribute("data-lst-tab"); renderSatList(true); });
+    el.querySelector("[data-lst-close]").onclick = (e) => { e.stopPropagation(); listOpen = false; renderSatList(true); };
+    const sel = el.querySelector("[data-lst-group]");
+    sel.onchange = () => { prefs.satGroup = sel.value; savePrefs(); loadGroup(sel.value); renderSatList(true); };
+    sel.onclick = (e) => e.stopPropagation();
+    el.querySelectorAll("[data-lst-sat]").forEach((r) => r.onclick = (e) => {
+      e.stopPropagation();
+      chooseSat(Number(r.getAttribute("data-lst-sat")), Number(r.getAttribute("data-az")), Number(r.getAttribute("data-alt")));
+    });
+    el.onpointerdown = (e) => e.stopPropagation();
+    syncHud();
+  }
+
+  // ---------- ground track map (in the satellite card) ----------
+  let gtMap = null, gtEl = null, gtKey = "", gtLayers = null, gtTrackAt = 0;
+  function subPoint(rec, ms) {
+    try {
+      const d = new Date(ms);
+      const pv = S.propagate(rec, d);
+      if (!pv || !pv.position || typeof pv.position !== "object") return null;
+      const g = S.eciToGeodetic(pv.position, S.gstime(d));
+      return [S.degreesLat(g.latitude), S.degreesLong(g.longitude)];
+    } catch (_) { return null; }
+  }
+  // Split a track where it crosses the date line, so the map doesn't draw a line across the world.
+  function splitTrack(pts) {
+    const out = [[]];
+    for (let i = 0; i < pts.length; i++) {
+      if (i && Math.abs(pts[i][1] - pts[i - 1][1]) > 180) out.push([]);
+      out[out.length - 1].push(pts[i]);
+    }
+    return out.filter((s) => s.length > 1);
+  }
+  function updateGroundTrack(sat, holder) {
+    if (!window.L || !holder) return;
+    if (!gtEl || !holder.contains(gtEl)) {
+      if (gtMap) { try { gtMap.remove(); } catch (_) {} }
+      gtMap = null;
+      holder.innerHTML = `<div style="margin-top:8px;color:#f87171;font-weight:700;">Where it is over Earth</div><div data-gt style="height:150px;border-radius:8px;overflow:hidden;margin-top:4px;border:1px solid rgba(248,113,113,0.35);"></div><div style="font-size:11px;color:#f87171;margin-top:3px;">Orange: last 45 min · white: next 90 min · ● you</div>`;
+      gtEl = holder.querySelector("[data-gt]");
+      gtKey = "";
+    }
+    if (!gtMap) {
+      gtMap = L.map(gtEl, { zoomControl: false, attributionControl: false, worldCopyJump: true, minZoom: 0, maxZoom: 6 }).setView([20, 0], 0);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 6, className: "livesky-gt-tiles" }).addTo(gtMap);
+      const st = document.createElement("style");
+      st.textContent = ".livesky-gt-tiles{filter:invert(1) hue-rotate(180deg) brightness(.75) saturate(.6);}";
+      gtEl.appendChild(st);
+      gtLayers = L.layerGroup().addTo(gtMap);
+      setTimeout(() => gtMap && gtMap.invalidateSize(), 50);
+    }
+    const now = Date.now();
+    const here = subPoint(sat.rec, now);
+    if (!here) return;
+    const key = String(sat.id);
+    if (key !== gtKey || now - gtTrackAt > 60000) {
+      gtKey = key;
+      gtTrackAt = now;
+      gtLayers.clearLayers();
+      const past = [], next = [];
+      for (let t = -45; t <= 0; t++) { const p = subPoint(sat.rec, now + t * 60e3); if (p) past.push(p); }
+      for (let t = 0; t <= 90; t++) { const p = subPoint(sat.rec, now + t * 60e3); if (p) next.push(p); }
+      splitTrack(past).forEach((seg) => L.polyline(seg, { color: "#fb923c", weight: 2, opacity: 0.9 }).addTo(gtLayers));
+      splitTrack(next).forEach((seg) => L.polyline(seg, { color: "#f8fafc", weight: 1.5, opacity: 0.8, dashArray: "4 4" }).addTo(gtLayers));
+      const o = getObserverCoords();
+      L.circleMarker([o.lat, o.lon], { radius: 4, color: "#22d3ee", fillColor: "#22d3ee", fillOpacity: 1, weight: 1 }).addTo(gtLayers);
+      gtLayers._sat = L.circleMarker(here, { radius: 6, color: "#fff", weight: 2, fillColor: "#ef4444", fillOpacity: 1 }).addTo(gtLayers);
+      // Show both the satellite and you where they fit; otherwise centre on the satellite.
+      const b = L.latLngBounds([here, [o.lat, o.lon]]);
+      if (Math.abs(here[1] - o.lon) < 120) gtMap.fitBounds(b.pad(0.4), { animate: false, maxZoom: 3 });
+      else gtMap.setView(here, 1, { animate: false });
+    } else if (gtLayers._sat) {
+      gtLayers._sat.setLatLng(here);
+    }
   }
 
   // ---------- Window mode ----------
@@ -1994,12 +2237,14 @@
         <button type="button" data-ls="labels" style="${BTN}pointer-events:auto;">Labels</button>
         <button type="button" data-ls="aircraft" style="${BTN}pointer-events:auto;">✈ Aircraft</button>
         <button type="button" data-ls="sats" style="${BTN}pointer-events:auto;" title="ISS and the brightest satellites, with pass times">🛰 Satellites</button>
+        <button type="button" data-ls="satlist" style="${BTN}pointer-events:auto;" title="Tonight's passes, satellites up now, and satellite groups">📋 Passes</button>
         <button type="button" data-ls="red" style="${BTN}pointer-events:auto;">🔴 Red light</button>
         <button type="button" data-ls="sensorcheck" style="${BTN}pointer-events:auto;" title="Check which motion sensor readings this tablet sends (for Point at sky)">🧭 Check</button>
       </div>
       <div id="livesky-msg" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;top:46px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,4,4,0.9);border:1px solid #b91c1c;color:#fecaca;font-size:12px;font-weight:600;cursor:default;max-width:90%;text-align:center;"></div>
       <div id="livesky-readout" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;position:absolute;left:10px;bottom:10px;padding:5px 9px;border-radius:8px;background:rgba(10,4,4,0.75);color:#fca5a5;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none;"></div>
       <div id="livesky-pass" role="button" title="Show the ISS" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:10px;bottom:42px;max-width:calc(100% - 380px);min-width:min(260px, calc(100% - 20px));padding:6px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.35);font-size:12px;font-weight:700;cursor:pointer;"></div>
+      <div id="livesky-list" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:10px;top:80px;bottom:76px;width:min(340px, calc(100% - 20px));overflow:hidden;flex-direction:column;border-radius:10px;background:rgba(10,4,4,0.93);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;line-height:1.4;z-index:4;"></div>
       <div id="livesky-window" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(420px, calc(100% - 24px));max-height:calc(100% - 24px);overflow-y:auto;padding:14px 16px;border-radius:12px;background:rgba(10,4,4,0.94);border:1px solid #f87171;color:#fecaca;font-size:13px;line-height:1.45;z-index:5;"></div>
       <div id="livesky-info" style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;display:none;position:absolute;right:10px;bottom:10px;width:min(340px, calc(100% - 20px));max-height:calc(100% - 70px);overflow-y:auto;padding:10px 12px;border-radius:10px;background:rgba(10,4,4,0.9);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12px;line-height:1.45;"></div>
     `;
@@ -2056,6 +2301,10 @@
       } else {
         openWindowPanel();
       }
+    } else if (action === "satlist") {
+      listOpen = !listOpen;
+      if (listOpen && !prefs.sats) prefs.sats = true;
+      renderSatList(true);
     } else if (action === "windowsetup") {
       openWindowPanel();
     } else if (action === "speed") {
@@ -2093,7 +2342,7 @@
 
   function syncHud() {
     if (!hud) return;
-    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", window: prefs.mode === "window", speed: clock.speed !== 1, eye: prefs.vis === "eye", scope: prefs.vis === "scope", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, sats: prefs.sats, red: prefs.red };
+    const on = { point: prefs.mode === "point", chart: prefs.mode === "chart", window: prefs.mode === "window", speed: clock.speed !== 1, satlist: listOpen, eye: prefs.vis === "eye", scope: prefs.vis === "scope", lines: prefs.lines, labels: prefs.labels, aircraft: prefs.aircraft, sats: prefs.sats, red: prefs.red };
     hud.querySelectorAll("[data-ls]").forEach((btn) => {
       const k = btn.getAttribute("data-ls");
       if (k in on) {
@@ -2378,9 +2627,15 @@
     let statEl = infoEl.querySelector("[data-info-static]");
     let dynEl = infoEl.querySelector("[data-info-dyn]");
     if (!statEl || !dynEl) {
-      infoEl.innerHTML = `<div data-info-static></div><div data-info-dyn style="margin-top:6px;border-top:1px solid rgba(248,113,113,0.25);padding-top:6px;"></div>`;
+      infoEl.innerHTML = `<div data-info-static></div><div data-info-dyn style="margin-top:6px;border-top:1px solid rgba(248,113,113,0.25);padding-top:6px;"></div><div data-info-map></div>`;
       statEl = infoEl.querySelector("[data-info-static]");
       dynEl = infoEl.querySelector("[data-info-dyn]");
+    }
+    const mapHolder = infoEl.querySelector("[data-info-map]");
+    if (mapHolder) {
+      const satSel = selected.kind === "sat" ? sats.find((x) => x.id === selected.key) : null;
+      mapHolder.style.display = satSel ? "block" : "none";
+      if (satSel) updateGroundTrack(satSel, mapHolder);
     }
     if (statEl._html !== html) {
       const wasNewObject = statEl._key !== `${selected.kind}:${selected.key}`;
@@ -2557,6 +2812,7 @@
       if (prefs.mode === "point") startSensors();
       satAt = 0;
       loadTles(false);
+      if (prefs.satGroup && prefs.satGroup !== "none" && !groupSats.length) loadGroup(prefs.satGroup);
       resize();
       dirty = true;
       lastFrame = 0;

@@ -1,5 +1,5 @@
 # Cloudflare deploy settings for the "aircraft" Worker.
-# Used by .github/workflows/deploy-workers.yml: pushing a change to worker/aircraft-worker.js deploys it.
+# For deploying aircraft-worker.js with Wrangler by hand (npx wrangler deploy --config this-file). HOSAC normally deploys through the Cloudflare API.
 name = "aircraft"
 main = "aircraft-worker.js"
 compatibility_date = "2026-11-15"

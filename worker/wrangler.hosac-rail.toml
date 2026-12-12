@@ -1,5 +1,5 @@
 # Cloudflare deploy settings for the "hosac-rail" Worker.
-# Used by .github/workflows/deploy-workers.yml: pushing a change to worker/rail-departures-worker.js deploys it.
+# For deploying rail-departures-worker.js with Wrangler by hand (npx wrangler deploy --config this-file). HOSAC normally deploys through the Cloudflare API.
 name = "hosac-rail"
 main = "rail-departures-worker.js"
 compatibility_date = "2026-12-05"

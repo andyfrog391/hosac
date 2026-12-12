@@ -425,6 +425,12 @@
         const cs = String(ac.flight || "").trim().toUpperCase();
         const op = String(ac.ownOp || "").toUpperCase();
         const desc = String(ac.desc || "").toUpperCase();
+        // UK special-purpose squawks catch emergency flights whose callsign doesn't give them away:
+        // 0020 air ambulance (HEMS), 0023 search and rescue in progress, 0032 and 0041-0061 police air support.
+        const sq = String(ac.squawk ?? "").trim();
+        if (sq === "0020") return "AIR AMB";
+        if (sq === "0023") return "SAR";
+        if (sq === "0032" || (/^00[4-6]\d$/.test(sq) && Number(sq) >= 41 && Number(sq) <= 61)) return "POLICE";
         if (/^(HLE|LNX|HELIMED|AIRAMB)/.test(cs) || /HELI ?MED|AIR AMBULANCE|CHARITY/.test(op)) {
             return "AIR AMB";
         }
@@ -4620,6 +4626,8 @@
     window.toggleFollowAircraft = toggleFollowAircraft;
     // Used by the Live Sky view so aircraft there use the same colours as on the main map.
     window.HOSAC_aircraftColour = acxIconFill;
+    // Emergency activity view: "AIR AMB" / "POLICE" / "SAR" or "" for one aircraft.
+    window.HOSAC_emergencyService = getEmergencyService;
     window.HOSAC_aircraftId = (ac) => getAircraftId(ac, ac && ac.lat, ac && ac.lon);
     // Live Sky draws the same silhouettes as the map: shape key, size in px, and the SVG for a colour.
     window.HOSAC_aircraftIcon = (ac) => {

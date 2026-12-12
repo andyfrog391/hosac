@@ -875,8 +875,7 @@
     applySimple('[data-alert-cat="weather"]', wxCount > 0, "#92400e", "#f59e0b");
     applySimple('[data-alert-cat="flood"]', floodCount > 0, "#1e40af", "#3b82f6");
     applySimple('[data-alert-cat="uav"]', uavCount > 0, "#5b21b6", "#8b5cf6");
-    // Local Ops = flood + weather warnings combined (its summary text already counts both).
-    applySimple('[data-alert-cat="local"]', floodCount + wxCount > 0, "#9a3412", "#f97316");
+    // The fifth slot is now "Emergency" (emergency.js colours and fills it).
   }
 
   /* ------------------------------------------------------------------
@@ -887,7 +886,7 @@
      flood / Met warnings only after 24 h.
      ------------------------------------------------------------------ */
   const ANNOUNCED_KEY = "hosac_alert_announced_v1";
-  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000, ship: 6 * 3600 * 1000, shipsos: 30 * 60 * 1000 };
+  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000, ship: 6 * 3600 * 1000, shipsos: 30 * 60 * 1000, road: 12 * 3600 * 1000 };
   let audioCtx = null;
 
   function getAlertPrefs() {
@@ -1021,7 +1020,8 @@
         body: [w.weatherType || w.title, w.areas].filter(Boolean).join(" · ") || "Weather warning for your area"
       })),
       ...auroraEvents(),
-      ...shipEvents()
+      ...shipEvents(),
+      ...emergencyEvents()
     ];
   }
 
@@ -1053,6 +1053,12 @@
     try { return window.HOSACShips ? window.HOSACShips.alertEvents() : []; } catch (_) { return []; }
   }
   window.addEventListener("hosac:ships", () => { try { announceNewAlerts(); } catch (_) {} });
+
+  // Roads (from emergency.js): full closures and accidents near you on motorways and major A-roads.
+  function emergencyEvents() {
+    try { return window.HOSACEmergency ? window.HOSACEmergency.alertEvents() : []; } catch (_) { return []; }
+  }
+  window.addEventListener("hosac:emergency", () => { try { announceNewAlerts(); } catch (_) {} });
 
   function announceNewAlerts() {
     const events = currentAlertEvents();
@@ -1106,7 +1112,7 @@
   const BANNER_REPEAT_MS = 60 * 1000;
   const BANNER_MAX_REPEATS = 5;
   const BANNER_COLOURS = {
-    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"], ship: ["#083344", "#22d3ee"], shipsos: ["#450a0a", "#ef4444"]
+    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"], ship: ["#083344", "#22d3ee"], shipsos: ["#450a0a", "#ef4444"], road: ["#431407", "#f97316"]
   };
   const escHtml = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let bannerEl = null, bannerItems = [], bannerTimer = null, bannerRepeats = 0;
@@ -1232,7 +1238,6 @@
       setText("alert-summary-aircraft", "0 Active");
     }
     setText("alert-summary-uav", nearUavCount > 0 ? `${nearUavCount} UAV${nearUavCount === 1 ? "" : "s"} near` : uavCount > 0 ? `${uavCount} far` : "0 Detected");
-    setText("alert-summary-local", localCount > 0 ? `${localCount} Local Alert${localCount === 1 ? "" : "s"}` : "Nominal");
     setText("nav-alert-count", totalCount);
 
     // Header status pill: an aircraft emergency outranks everything; any other live alert shows as ALERT.

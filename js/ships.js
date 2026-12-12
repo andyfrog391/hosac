@@ -720,7 +720,7 @@
     paint();
   }
 
-  window.HOSACShips = { render, stop, refresh: poll, alertEvents, ships: () => ships, status: () => ({ count: ships.length, fetchedAt, lastError }), WORKER_URL };
+  window.HOSACShips = { render, stop, refresh: poll, alertEvents, ships: () => ships, classify: (s) => ({ cat: catOf(s), label: CATS[catOf(s)].label, beacon: beaconKind(s) }), status: () => ({ count: ships.length, fetchedAt, lastError }), WORKER_URL };
   window.addEventListener("hosac:refresh-all", () => poll());
   window.addEventListener("hosac:location-updated", () => setTimeout(poll, 3000));
   setTimeout(poll, 5000);

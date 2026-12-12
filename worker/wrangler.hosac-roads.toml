@@ -1,0 +1,13 @@
+# Cloudflare deploy settings for the "hosac-roads" Worker.
+# For deploying roads-worker.js with Wrangler by hand (npx wrangler deploy --config this-file). HOSAC normally deploys through the Cloudflare API.
+name = "hosac-roads"
+main = "roads-worker.js"
+compatibility_date = "2026-12-12"
+workers_dev = true
+
+# Keep the variables set in the Cloudflare dashboard.
+# Secrets such as NH_API_KEY are never touched by a deploy.
+keep_vars = true
+
+[observability]
+enabled = true

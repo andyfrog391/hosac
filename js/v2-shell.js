@@ -136,6 +136,7 @@
       radar: { status: "cached", detail: "Awaiting radar", updatedAt: null },
       aurora: { status: "cached", detail: "Awaiting aurora data", updatedAt: null },
       ships: { status: "cached", detail: "Awaiting ship data", updatedAt: null },
+      roads: { status: "cached", detail: "Awaiting road data", updatedAt: null },
       satellites: { status: "idle", detail: "Loads with Live Sky", updatedAt: null },
       rail: { status: "idle", detail: "Loads when the Transport board is open", updatedAt: null }
     };
@@ -179,6 +180,7 @@
     aircraft: "Aircraft Feed (ADS-B)",
     rail: "Rail Departures",
     ships: "Ships (Open Waters AIS)",
+    roads: "Road incidents (National Highways)",
     aurora: "Aurora (AuroraWatch UK / NOAA)",
     satellites: "Satellite Data (CelesTrak)",
     radar: "Rain Radar",
@@ -856,6 +858,11 @@
     if (cat === "uav") {
       container.innerHTML = renderUavSectionHtml(); // the sighting log is the UAV history (with tracks)
       bindOverlayDynamicActions(container);
+      return;
+    }
+
+    if (cat === "emergency" && window.HOSACEmergency) {
+      window.HOSACEmergency.render(container);
       return;
     }
 
@@ -1556,6 +1563,7 @@
       if (cat === "aircraft") return "Aircraft Emergencies (AC Emg)";
       if (cat === "uav") return "UAV Sightings & Log";
       if (cat === "local") return "Local Ops — Live Alerts";
+      if (cat === "emergency") return "Emergency activity · Air, sea & roads";
       return "Alerts & Live Incidents";
     }
 
@@ -1580,7 +1588,9 @@
     if (title) title.textContent = getOverlayTitle(overlayName, useCategory);
 
     // Transport (ships + trains) fills the screen and gets a Back button; the others stay pop-ups.
-    const full = overlayName === "transport";
+    const emergencyView = overlayName === "alerts" && String(useCategory || "").toLowerCase() === "emergency";
+    const full = overlayName === "transport" || emergencyView;
+    if (!emergencyView && window.HOSACEmergency) window.HOSACEmergency.stop();
     const panel = document.getElementById("overlay-panel");
     if (panel) panel.classList.toggle("overlay-panel--map", full);
     document.getElementById("overlay-backdrop")?.classList.toggle("overlay-backdrop--full", full);
@@ -1637,6 +1647,7 @@
       const body = document.getElementById("overlay-body");
       if (body) body.innerHTML = "";
     }
+    if (window.HOSACEmergency) window.HOSACEmergency.stop();
     state.activeOverlay = null;
     const backdrop = document.getElementById("overlay-backdrop");
     if (backdrop) {

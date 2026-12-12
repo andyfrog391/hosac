@@ -374,7 +374,9 @@
       map.jumpTo(opts);
     } catch (_) { /* a camera position MapLibre can't make (e.g. far below sea level): skip this frame */ }
 
-    updateHome(cam, bearing, pitch, now);
+    try { updateHome(cam, bearing, pitch, now); } catch (err) {
+      if (!updateHome.warned) { updateHome.warned = true; console.warn("aircraft view: location marker", err); }
+    }
 
     if (now - lastDimCheck > 30000) {
       lastDimCheck = now;
@@ -401,7 +403,9 @@
       homeEl.className = "acv-home";
       homeEl.innerHTML = '<span class="lbl">You</span><span class="stem"></span><span class="pin"></span>';
       // The marker sits on the ground (MapLibre places it on the terrain).
-      homeMarker = new window.maplibregl.Marker({ element: homeEl, anchor: "bottom", pitchAlignment: "viewport", rotationAlignment: "viewport" })
+      // opacityWhenCovered: MapLibre normally fades a marker it thinks is behind a hill; at the low
+      // angles of a view from an aircraft it often decides that wrongly, so keep it fully visible.
+      homeMarker = new window.maplibregl.Marker({ element: homeEl, anchor: "bottom", pitchAlignment: "viewport", rotationAlignment: "viewport", opacity: "1", opacityWhenCovered: "1" })
         .setLngLat([home.lon, home.lat]).addTo(map);
       homeKey = key;
     } else if (key !== homeKey) {

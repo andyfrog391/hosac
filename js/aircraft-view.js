@@ -154,14 +154,16 @@
         border-radius:6px; padding:4px 10px; font:700 12px/1.2 system-ui,sans-serif; display:none; }
       .acv-reticle { position:absolute; left:50%; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px; z-index:2; pointer-events:none;
         border:2px solid rgba(250,204,21,.85); border-radius:50%; display:none; }
-      .acv-home { display:flex; flex-direction:column; align-items:center; pointer-events:none; }
-      .acv-home .pin { width:18px; height:18px; border-radius:50%; background:#22d3ee; border:3px solid #fff; box-shadow:0 0 0 0 rgba(34,211,238,.7); animation:acvPulse 2s infinite; }
-      .acv-home .lbl { margin-bottom:4px; background:rgba(8,47,73,.88); color:#ecfeff; border:1px solid #67e8f9; border-radius:6px; padding:2px 7px; font:700 12px/1.2 system-ui,sans-serif; white-space:nowrap; }
-      .acv-home .stem { width:2px; height:26px; background:linear-gradient(#67e8f9, rgba(103,232,249,0)); order:2; }
-      @keyframes acvPulse { 0% { box-shadow:0 0 0 0 rgba(34,211,238,.7); } 70% { box-shadow:0 0 0 14px rgba(34,211,238,0); } 100% { box-shadow:0 0 0 0 rgba(34,211,238,0); } }
-      .acv-edge { position:absolute; z-index:3; display:none; align-items:center; gap:6px; transform:translate(-50%,-50%); pointer-events:none;
-        background:rgba(8,47,73,.88); color:#ecfeff; border:1px solid #67e8f9; border-radius:999px; padding:4px 10px 4px 6px; font:700 12px/1.2 system-ui,sans-serif; white-space:nowrap; }
-      .acv-edge .arr { display:inline-block; width:0; height:0; border-left:7px solid transparent; border-right:7px solid transparent; border-bottom:12px solid #67e8f9; }
+      .acv-home { display:flex; flex-direction:column; align-items:center; pointer-events:none; filter:drop-shadow(0 2px 6px rgba(0,0,0,.6)); }
+      .acv-home .lbl { margin-bottom:5px; background:#f97316; color:#fff; border:2px solid #fff; border-radius:8px; padding:4px 10px; font:800 16px/1.15 system-ui,sans-serif; white-space:nowrap; letter-spacing:.01em; }
+      .acv-home .stem { width:4px; height:40px; background:linear-gradient(#fff, rgba(255,255,255,.15)); border-radius:2px; }
+      .acv-home .pin { width:28px; height:28px; border-radius:50%; background:#f97316; border:4px solid #fff; animation:acvPulse 1.6s infinite; }
+      @keyframes acvPulse { 0% { box-shadow:0 0 0 0 rgba(249,115,22,.85); } 70% { box-shadow:0 0 0 26px rgba(249,115,22,0); } 100% { box-shadow:0 0 0 0 rgba(249,115,22,0); } }
+      .acv-edge { position:absolute; z-index:3; display:none; align-items:center; gap:8px; transform:translate(-50%,-50%); pointer-events:none;
+        background:#f97316; color:#fff; border:2px solid #fff; border-radius:999px; padding:6px 14px 6px 8px; font:800 16px/1.15 system-ui,sans-serif; white-space:nowrap;
+        box-shadow:0 3px 10px rgba(0,0,0,.55); animation:acvEdgePulse 1.6s infinite; }
+      .acv-edge .arr { display:inline-block; width:0; height:0; border-left:11px solid transparent; border-right:11px solid transparent; border-bottom:18px solid #fff; }
+      @keyframes acvEdgePulse { 0%,100% { box-shadow:0 3px 10px rgba(0,0,0,.55), 0 0 0 0 rgba(249,115,22,.7); } 60% { box-shadow:0 3px 10px rgba(0,0,0,.55), 0 0 0 12px rgba(249,115,22,0); } }
       .acv-reticle::after { content:""; position:absolute; left:50%; top:50%; width:4px; height:4px; margin:-2px 0 0 -2px; background:rgba(250,204,21,.95); border-radius:50%; }
     `;
     document.head.appendChild(st);
@@ -255,8 +257,8 @@
       maxPitch: 179,
       minZoom: 0,
       maxZoom: 19,
-      // Full screen sharpness (up to 2x), and a bigger tile cache so turning back doesn't reload.
-      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+      // Sharper than standard, a little below full screen resolution to keep the tablet smooth.
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.75),
       maxTileCacheSize: 600,
       fadeDuration: 0,
       center: [lon, lat],
@@ -434,7 +436,7 @@
     const a = rel * Math.PI / 180;
     const dx = Math.sin(a), dy = -Math.cos(a);
     // Keep clear of the view buttons at the top and the readouts at the bottom.
-    const mx = w / 2 - 70, my = dy < 0 ? h / 2 - 78 : h / 2 - 72;
+    const mx = w / 2 - 95, my = dy < 0 ? h / 2 - 84 : h / 2 - 80;
     const k = Math.min(mx / Math.max(1e-6, Math.abs(dx)), my / Math.max(1e-6, Math.abs(dy)));
     edge.style.left = `${w / 2 + dx * k}px`;
     edge.style.top = `${h / 2 + dy * k}px`;

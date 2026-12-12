@@ -1,4 +1,4 @@
-// HOSAC ships worker (hosac-ships) v0.1
+// HOSAC ships worker (hosac-ships) v0.2
 // Live ship positions (AIS) for HOSAC from Open Waters AIS (https://openwaters.io/api/ais/),
 // which is free for personal, non-commercial use. Your personal token stays here as a secret.
 //
@@ -13,7 +13,7 @@
 //
 // Only HOSAC (andyfrog391.github.io, or local testing) may call it, except /health.
 
-const VERSION = "0.1";
+const VERSION = "0.2";
 const API = "https://ais.openwaters.io";
 const UA = "HOSAC ship display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 
@@ -124,6 +124,12 @@ function toMs(v) {
 }
 const num = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 
+// Ship size from the AIS antenna offsets when no length/beam is given.
+function sumDims(a, b) {
+  const x = num(a), y = num(b);
+  return x != null && y != null && x + y > 0 ? x + y : null;
+}
+
 function normalise(feature) {
   const p = (feature && feature.properties) || {};
   const c = (feature && feature.geometry && feature.geometry.coordinates) || [];
@@ -143,8 +149,14 @@ function normalise(feature) {
     hdg: num(p.heading),
     nav: p.nav_status != null ? p.nav_status : null,
     seen: toMs(p.seen),
-    len: num(p.length),
-    beam: num(p.beam)
+    len: num(p.length) != null ? num(p.length) : sumDims(p.to_bow, p.to_stern),
+    beam: num(p.beam) != null ? num(p.beam) : sumDims(p.to_port, p.to_starboard),
+    draught: num(p.draught),
+    dest: p.destination ? String(p.destination).trim() : null,
+    eta: p.eta != null && p.eta !== "" ? p.eta : null,
+    flag: p.flag || null,
+    callsign: p.callsign ? String(p.callsign).trim() : null,
+    imo: p.imo != null && /^\d{7}$/.test(String(p.imo)) ? String(p.imo) : null
   };
 }
 

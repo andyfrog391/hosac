@@ -135,6 +135,7 @@
       weather: { status: "cached", detail: "Awaiting weather", updatedAt: null },
       radar: { status: "cached", detail: "Awaiting radar", updatedAt: null },
       aurora: { status: "cached", detail: "Awaiting aurora data", updatedAt: null },
+      ships: { status: "cached", detail: "Awaiting ship data", updatedAt: null },
       satellites: { status: "idle", detail: "Loads with Live Sky", updatedAt: null },
       rail: { status: "idle", detail: "Loads when the Transport board is open", updatedAt: null }
     };
@@ -177,6 +178,7 @@
     gps: "GPS / Location",
     aircraft: "Aircraft Feed (ADS-B)",
     rail: "Rail Departures",
+    ships: "Ships (Open Waters AIS)",
     aurora: "Aurora (AuroraWatch UK / NOAA)",
     satellites: "Satellite Data (CelesTrak)",
     radar: "Rain Radar",
@@ -1012,10 +1014,19 @@
         <section class="v2-transport-half" id="v2-transport-sea" aria-label="Ships"></section>
         <section class="v2-transport-half" id="v2-transport-rail" aria-label="Trains"></section>
       </div>`;
-    renderTransportOverlay(container.querySelector("#v2-transport-sea"));
+    renderSea(container.querySelector("#v2-transport-sea"));
     const rail = container.querySelector("#v2-transport-rail");
     if (window.HOSACRail) window.HOSACRail.render(rail);
     else rail.innerHTML = `<p style="color:#94a3b8;font-size:12px;">Rail panel failed to load.</p>`;
+  }
+
+  // Ships: HOSAC's own AIS ship map (ships.js); VesselFinder's world map on request.
+  function renderSea(container) {
+    if (window.HOSACShips) {
+      window.HOSACShips.render(container, { onWorld: () => renderTransportOverlay(container) });
+    } else {
+      renderTransportOverlay(container);
+    }
   }
 
   function renderTransportOverlay(container) {
@@ -1060,6 +1071,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           ${Object.keys(MARITIME_VIEWS).map(tabBtn).join("")}
           <span style="flex:1 1 auto;"></span>
+          ${window.HOSACShips ? `<button type="button" id="v2-maritime-back" style="${ACTION_BTN_STYLE}background:#0e7490;border-color:#22d3ee;">← HOSAC ship map</button>` : ""}
           <button type="button" id="v2-maritime-evening" style="${ACTION_BTN_STYLE}"></button>
           <a href="https://www.vesselfinder.com" target="_blank" rel="noopener" style="${ACTION_BTN_STYLE}text-decoration:none;">Open VesselFinder ↗</a>
         </div>
@@ -1089,6 +1101,9 @@
     const frame = container.querySelector("#v2-maritime-frame");
     const eveningBtn = container.querySelector("#v2-maritime-evening");
     applyMaritimeEvening(frame, eveningBtn);
+
+    const backBtn = container.querySelector("#v2-maritime-back");
+    if (backBtn) backBtn.addEventListener("click", () => renderSea(container));
 
     eveningBtn.addEventListener("click", () => {
       localStorage.setItem(MARITIME_EVENING_KEY, isMaritimeEvening() ? "0" : "1");
@@ -1618,6 +1633,7 @@
     // Leaving Transport: stop the departure board refreshing and unload the ship map.
     if (state.activeOverlay === "transport") {
       if (window.HOSACRail) window.HOSACRail.stop();
+      if (window.HOSACShips) window.HOSACShips.stop();
       const body = document.getElementById("overlay-body");
       if (body) body.innerHTML = "";
     }

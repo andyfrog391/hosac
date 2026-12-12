@@ -1573,7 +1573,8 @@
       transport: "Transport · Ships & Trains",
       location: "Location & GPS",
       settings: "Settings",
-      health: "Feed & System Health"
+      health: "Feed & System Health",
+      traffic: "Traffic · Severn crossings & roads"
     };
 
     return titles[overlayName] || "HOSAC V2";
@@ -1589,8 +1590,9 @@
 
     // Transport (ships + trains) fills the screen and gets a Back button; the others stay pop-ups.
     const emergencyView = overlayName === "alerts" && String(useCategory || "").toLowerCase() === "emergency";
-    const full = overlayName === "transport" || emergencyView;
+    const full = overlayName === "transport" || emergencyView || overlayName === "traffic";
     if (!emergencyView && window.HOSACEmergency) window.HOSACEmergency.stop();
+    if (overlayName !== "traffic" && window.HOSACTraffic) window.HOSACTraffic.stop();
     const panel = document.getElementById("overlay-panel");
     if (panel) panel.classList.toggle("overlay-panel--map", full);
     document.getElementById("overlay-backdrop")?.classList.toggle("overlay-backdrop--full", full);
@@ -1604,6 +1606,7 @@
     else if (overlayName === "location") renderLocationOverlay(body);
     else if (overlayName === "settings") renderSettingsOverlay(body);
     else if (overlayName === "health") renderHealthOverlay(body);
+    else if (overlayName === "traffic" && window.HOSACTraffic) window.HOSACTraffic.render(body);
   }
 
   function rerenderActiveOverlay() {
@@ -1648,6 +1651,7 @@
       if (body) body.innerHTML = "";
     }
     if (window.HOSACEmergency) window.HOSACEmergency.stop();
+    if (window.HOSACTraffic) window.HOSACTraffic.stop();
     state.activeOverlay = null;
     const backdrop = document.getElementById("overlay-backdrop");
     if (backdrop) {

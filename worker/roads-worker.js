@@ -1,4 +1,4 @@
-// HOSAC roads worker (hosac-roads) v0.5
+// HOSAC roads worker (hosac-roads) v0.6
 // Unplanned road and lane closures (accidents, breakdowns, emergencies) near you, from the
 // National Highways Road and Lane Closures data service (DATEX II v3.4), free under the Open
 // Government Licence. Covers England's strategic road network: motorways and major A-roads.
@@ -7,13 +7,15 @@
 //   NH_API_KEY  (Secret)  your National Highways subscription key — never put it in this file
 //
 // GET /?lat=51.72&lon=-2.53&r=60  →  unplanned closures within r km, nearest first
+//      &planned=1                 →  also planned closures (roadworks) in the next 24 hours
+// GET /bridges                    →  Severn crossings status (M48 Severn Bridge, M4 Prince of Wales Bridge)
 // GET /health                     →  version, whether the key is set, cache age
 // GET /health?probe=1             →  a live test call (shape of the reply), at most every 2 min
 //
 // National Highways allow 10 calls a minute per key; the national list is cached for 3 minutes
 // and shared by every request, so HOSAC uses at most a handful of calls every 3 minutes.
 
-const VERSION = "0.5";
+const VERSION = "0.6";
 const API = "https://api.data.nationalhighways.co.uk/roads/v2.0/closures";
 const UA = "HOSAC road incidents display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 const TTL_MS = 3 * 60 * 1000;
@@ -22,11 +24,21 @@ const TIMEOUT_MS = 12000;
 const MAX_PAGES = 5;
 const MAX_RADIUS_KM = 200;
 const PROBE_MIN_MS = 2 * 60 * 1000;
+const PLANNED_TTL_MS = 15 * 60 * 1000;  // roadworks change slowly; keeps well inside 10 calls a minute
+const PLANNED_MAX_PAGES = 6;
+const PLANNED_AHEAD_MS = 24 * 3600e3;
+
+// The two Severn crossings (both run by National Highways): road number plus a box around each span.
+const BRIDGES = {
+  m48: { name: "M48 Severn Bridge", road: "M48", box: [51.595, -2.685, 51.630, -2.620] },
+  m4: { name: "M4 Prince of Wales Bridge", road: "M4", box: [51.555, -2.735, 51.600, -2.660] }
+};
 
 const ALLOWED_ORIGINS = new Set(["https://andyfrog391.github.io"]);
 const ALLOW_LOCAL_TESTING = true;
 
-let national = null;      // { at, records, pages, more }
+let national = null;      // { at, records, pages, more }  (unplanned)
+let plannedCache = null;  // same shape, planned in the next 24 h
 let inflight = new Map();
 let lastProbe = null;
 let lastFailLog = 0;
@@ -230,22 +242,25 @@ async function nhGet(env, url) {
   } finally { clearTimeout(t); }
 }
 
-function windowParams() {
+function windowParams(type = "unplanned") {
   const now = Date.now();
   const iso = (ms) => new Date(ms).toISOString().slice(0, 19); // 'YYYY-MM-DDThh:mm:ss' (UTC), as the API requires
-  return `closureType=unplanned&startDateTime=${encodeURIComponent(iso(now - 12 * 3600e3))}&endDateTime=${encodeURIComponent(iso(now + 3600e3))}`;
+  const from = type === "planned" ? now - 3600e3 : now - 12 * 3600e3;
+  const to = type === "planned" ? now + PLANNED_AHEAD_MS : now + 3600e3;
+  return `closureType=${type}&startDateTime=${encodeURIComponent(iso(from))}&endDateTime=${encodeURIComponent(iso(to))}`;
 }
 
-async function loadNational(env) {
+async function loadNational(env, type = "unplanned") {
   const records = [];
+  const maxPages = type === "planned" ? PLANNED_MAX_PAGES : MAX_PAGES;
   let cursor = null, pages = 0, more = false;
   do {
-    const url = `${API}?${windowParams()}${cursor ? `&pageCursor=${encodeURIComponent(cursor)}` : ""}`;
+    const url = `${API}?${windowParams(type)}${cursor ? `&pageCursor=${encodeURIComponent(cursor)}` : ""}`;
     const { res, data } = await nhGet(env, url);
     pages++;
-    for (const x of extractRecords(data)) { const n = normalise(x); if (n) records.push(n); }
+    for (const x of extractRecords(data)) { const n = normalise(x); if (n) { n.planned = type === "planned"; records.push(n); } }
     cursor = nextCursor(res, data);
-    if (cursor && pages >= MAX_PAGES) { more = true; break; }
+    if (cursor && pages >= maxPages) { more = true; break; }
   } while (cursor);
   // Drop records that have ended.
   const now = Date.now();
@@ -254,6 +269,70 @@ async function loadNational(env) {
   const byId = new Map();
   for (const r of live) { const o = byId.get(r.id); if (!o || (r.fullClosure && !o.fullClosure)) byId.set(r.id, r); }
   return { at: Date.now(), records: [...byId.values()], pages, more };
+}
+
+async function getPlanned(env) {
+  if (plannedCache && Date.now() - plannedCache.at < PLANNED_TTL_MS) return plannedCache;
+  try {
+    plannedCache = await runShared(inflight, "planned", () => loadNational(env, "planned"));
+    return plannedCache;
+  } catch (err) {
+    logFailure("planned", err);
+    if (plannedCache && Date.now() - plannedCache.at < 2 * PLANNED_TTL_MS) return { ...plannedCache, warning: String(err.message || err) };
+    return { at: 0, records: [], error: String(err.message || err) };
+  }
+}
+
+// Planned works often span weeks but only close the road at night; we can't read their nightly
+// pattern reliably, so only works lasting a day or less count as "on now".
+const DAY_MS = 24 * 3600e3;
+function activeNow(r, now = Date.now()) {
+  const s = r.start ? Date.parse(r.start) : NaN, e = r.end ? Date.parse(r.end) : NaN;
+  if (/suspended|inactive/i.test(r.status || "")) return false;
+  if (!r.planned) return !(Number.isFinite(e) && e < now);
+  if (!Number.isFinite(s) || s > now) return false;
+  if (Number.isFinite(e) && (e < now || e - s > DAY_MS)) return false;
+  return true;
+}
+
+function onBridge(r, b) {
+  const road = String(r.road || "").toUpperCase().replace(/\s+/g, "");
+  if (road && road !== b.road) return false;
+  const inBox = (p) => p[0] >= b.box[0] && p[0] <= b.box[2] && p[1] >= b.box[1] && p[1] <= b.box[3];
+  if (inBox([r.lat, r.lon])) return true;
+  if (r.line && r.line.some(inBox)) return true;
+  return /severn bridge|prince of wales bridge|second severn/i.test(`${r.where || ""} ${r.comment || ""}`) && (!road || road === b.road);
+}
+
+function dirKey(r) {
+  const t = `${r.direction || ""} ${r.where || ""}`.toLowerCase();
+  if (/east/.test(t)) return "eastbound";
+  if (/west/.test(t)) return "westbound";
+  return "both";
+}
+
+async function bridgesStatus(env) {
+  const [u, p] = await Promise.all([getNational(env), getPlanned(env)]);
+  const now = Date.now();
+  const all = [...u.records, ...p.records];
+  const out = {};
+  for (const [key, b] of Object.entries(BRIDGES)) {
+    const items = all.filter((r) => onBridge(r, b));
+    const now_ = items.filter((r) => activeNow(r, now));
+    const dirs = { eastbound: "open", westbound: "open" };
+    const rank = { open: 0, restricted: 1, closed: 2 };
+    for (const r of now_) {
+      const st = r.fullClosure ? "closed" : "restricted";
+      const d = dirKey(r);
+      for (const k of d === "both" ? ["eastbound", "westbound"] : [d]) if (rank[st] > rank[dirs[k]]) dirs[k] = st;
+    }
+    const overall = rank[dirs.eastbound] >= rank[dirs.westbound] ? dirs.eastbound : dirs.westbound;
+    const upcoming = items.filter((r) => r.planned && r.start && Date.parse(r.start) > now && Date.parse(r.start) - now < PLANNED_AHEAD_MS)
+      .sort((a, c) => Date.parse(a.start) - Date.parse(c.start)).slice(0, 4);
+    const slim = (r) => ({ id: r.id, direction: dirKey(r), full: r.fullClosure, planned: r.planned, cause: r.cause, where: r.where, comment: r.comment, lanes: r.lanes, start: r.start, end: r.end });
+    out[key] = { name: b.name, status: overall, directions: dirs, now: now_.map(slim), upcoming: upcoming.map(slim) };
+  }
+  return { bridges: out, unplannedAgeSec: Math.round((now - u.at) / 1000), plannedAgeSec: p.at ? Math.round((now - p.at) / 1000) : null, plannedError: p.error || undefined };
 }
 
 async function getNational(env) {
@@ -312,22 +391,33 @@ export default {
     if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405, origin);
     if (!env.NH_API_KEY) return json({ ok: false, error: "no-key", detail: "Add the NH_API_KEY secret to hosac-roads" }, 503, origin);
 
+    if (url.pathname === "/bridges") {
+      try {
+        return json({ ok: true, version: VERSION, ...(await bridgesStatus(env)), attribution: "Contains National Highways information licensed under the Open Government Licence v3.0" }, 200, origin);
+      } catch (err) {
+        return json({ ok: false, error: "upstream", detail: String((err && err.message) || err) }, 502, origin);
+      }
+    }
+
     const lat = Number(url.searchParams.get("lat"));
     const lon = Number(url.searchParams.get("lon"));
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return json({ ok: false, error: "lat and lon required" }, 400, origin);
     const km = Math.max(5, Math.min(MAX_RADIUS_KM, Number(url.searchParams.get("r")) || 60));
     try {
       const n = await getNational(env);
+      const wantPlanned = url.searchParams.get("planned") === "1";
+      const p = wantPlanned ? await getPlanned(env) : null;
       const near = [];
-      for (const r of n.records) {
+      for (const r of [...n.records, ...(p ? p.records : [])]) {
+        if (r.planned && /suspended|inactive/i.test(r.status || "")) continue;
         let d = kmBetween(lat, lon, r.lat, r.lon);
         if (r.line) for (const p of r.line) d = Math.min(d, kmBetween(lat, lon, p[0], p[1]));
-        if (d <= km) near.push({ ...r, km: Math.round(d * 10) / 10 });
+        if (d <= km) near.push({ ...r, km: Math.round(d * 10) / 10, now: activeNow(r) });
       }
-      near.sort((a, b) => (b.fullClosure - a.fullClosure) || a.km - b.km);
+      near.sort((a, b) => (a.planned - b.planned) || (b.fullClosure - a.fullClosure) || a.km - b.km);
       return json({
         ok: true, version: VERSION, radiusKm: km, count: near.length, nationalCount: n.records.length,
-        incomplete: n.more || undefined, incidents: near.slice(0, 60), cache: n.cache, ageSec: Math.round((Date.now() - n.at) / 1000),
+        incomplete: n.more || (p && p.more) || undefined, incidents: near.slice(0, 120), plannedError: p && p.error ? p.error : undefined, cache: n.cache, ageSec: Math.round((Date.now() - n.at) / 1000),
         ...(n.warning ? { warning: n.warning } : {}),
         attribution: "Contains National Highways information licensed under the Open Government Licence v3.0"
       }, 200, origin);

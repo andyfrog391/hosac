@@ -886,7 +886,7 @@
      flood / Met warnings only after 24 h.
      ------------------------------------------------------------------ */
   const ANNOUNCED_KEY = "hosac_alert_announced_v1";
-  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000, ship: 6 * 3600 * 1000, shipsos: 30 * 60 * 1000, road: 12 * 3600 * 1000 };
+  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000, ship: 6 * 3600 * 1000, shipsos: 30 * 60 * 1000, road: 12 * 3600 * 1000, bridge: 6 * 3600 * 1000 };
   let audioCtx = null;
 
   function getAlertPrefs() {
@@ -1021,7 +1021,8 @@
       })),
       ...auroraEvents(),
       ...shipEvents(),
-      ...emergencyEvents()
+      ...emergencyEvents(),
+      ...trafficEvents()
     ];
   }
 
@@ -1059,6 +1060,12 @@
     try { return window.HOSACEmergency ? window.HOSACEmergency.alertEvents() : []; } catch (_) { return []; }
   }
   window.addEventListener("hosac:emergency", () => { try { announceNewAlerts(); } catch (_) {} });
+
+  // Severn crossings (from traffic.js): either bridge closed.
+  function trafficEvents() {
+    try { return window.HOSACTraffic ? window.HOSACTraffic.alertEvents() : []; } catch (_) { return []; }
+  }
+  window.addEventListener("hosac:traffic", () => { try { announceNewAlerts(); } catch (_) {} });
 
   function announceNewAlerts() {
     const events = currentAlertEvents();
@@ -1112,7 +1119,7 @@
   const BANNER_REPEAT_MS = 60 * 1000;
   const BANNER_MAX_REPEATS = 5;
   const BANNER_COLOURS = {
-    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"], ship: ["#083344", "#22d3ee"], shipsos: ["#450a0a", "#ef4444"], road: ["#431407", "#f97316"]
+    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"], ship: ["#083344", "#22d3ee"], shipsos: ["#450a0a", "#ef4444"], road: ["#431407", "#f97316"], bridge: ["#431407", "#f59e0b"]
   };
   const escHtml = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let bannerEl = null, bannerItems = [], bannerTimer = null, bannerRepeats = 0;

@@ -116,7 +116,7 @@
     return out.sort((a, b) => b.beacon - a.beacon || b.moving - a.moving || a.km - b.km);
   }
   function roadItems() {
-    return roads.map((r) => ({
+    return roads.filter((r) => !r.planned).map((r) => ({
       kind: "road", id: r.id, name: [r.road, r.direction].filter(Boolean).join(" ") || "Road incident",
       label: r.fullClosure ? `Closed${r.cause ? ` · ${r.cause}` : ""}` : (r.cause || r.kind || "Incident"),
       closed: r.fullClosure, lat: r.lat, lon: r.lon, line: r.line, km: Number(r.km) || kmBetween(home().lat, home().lon, r.lat, r.lon),

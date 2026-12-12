@@ -272,7 +272,7 @@ body {
 /* 2. Unified Operational Alerts Strip */
 .alerts-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--gap);
 }
 
@@ -687,7 +687,8 @@ body.night-mode #aircraft-map .leaflet-marker-pane svg {
 
 .overlay-panel--map .overlay-body > .v2-maritime,
 .overlay-panel--map .overlay-body > .v2-transport-split,
-.overlay-panel--map .overlay-body > .hosac-emg {
+.overlay-panel--map .overlay-body > .hosac-emg,
+.overlay-panel--map .overlay-body > .hosac-traffic {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -924,4 +925,14 @@ body.night-mode #emg-map .leaflet-tile-pane {
 }
 @media (max-width: 900px) {
   .hosac-emg { flex-direction: column; overflow-y: auto; }
+}
+
+/* Traffic view (traffic.js) */
+[data-theme="night"] #trf-map .leaflet-tile-pane,
+body.night-mode #trf-map .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(0.68) contrast(1.15) saturate(0.8);
+}
+@media (max-width: 900px) {
+  .hosac-traffic-body { flex-direction: column; overflow-y: auto; }
+  #trf-bridges { grid-template-columns: 1fr !important; }
 }

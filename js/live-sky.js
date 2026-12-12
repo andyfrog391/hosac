@@ -2482,11 +2482,38 @@
   }
 
   function titleHtml(text, sub) {
-    return `<div style="font-size:15px;font-weight:800;color:#fff1f2;padding-right:18px;">${text}</div>${sub ? `<div style="color:#fca5a5;font-weight:600;margin-bottom:2px;">${sub}</div>` : ""}`;
+    const pad = infoEl && infoEl.dataset.side ? 130 : 18; // room for the close button
+    return `<div style="font-size:15px;font-weight:800;color:#fff1f2;padding-right:${pad}px;">${text}</div>${sub ? `<div style="color:#fca5a5;font-weight:600;margin-bottom:2px;">${sub}</div>` : ""}`;
+  }
+
+  // Where the details card goes: over the aircraft panel on the right (so it doesn't cover the sky),
+  // or, when Live Sky is expanded / the right panel isn't showing, back inside the sky view.
+  let infoHomeCss = null;
+  function placeInfo() {
+    if (!infoEl || !host) return;
+    if (infoHomeCss == null) infoHomeCss = infoEl.style.cssText;
+    const right = document.getElementById("stage-right");
+    const expanded = host.classList.contains("is-expanded");
+    const useSide = !expanded && right && right.offsetWidth > 240 && right.offsetHeight > 200;
+    const target = useSide ? right : host;
+    if (infoEl.parentNode !== target) {
+      const disp = infoEl.style.display;
+      if (useSide) {
+        if (getComputedStyle(right).position === "static") right.style.position = "relative";
+        infoEl.style.cssText = "font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;position:absolute;top:0;left:0;right:0;bottom:0;overflow-y:auto;padding:14px 16px 16px;border-radius:inherit;background:#0a0404;border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:13px;line-height:1.5;z-index:1200;";
+      } else {
+        infoEl.style.cssText = infoHomeCss;
+      }
+      infoEl.style.display = disp;
+      infoEl.dataset.side = useSide ? "1" : "";
+      target.appendChild(infoEl);
+      if (gtMap) setTimeout(() => gtMap && gtMap.invalidateSize(), 60);
+    }
   }
 
   function refreshInfo() {
     if (!infoEl || !selected) return;
+    placeInfo();
     let html = "", dyn = "";
     if (selected.kind === "body") {
       const b = sky.bodies.find((x) => x.id === selected.key);
@@ -2620,7 +2647,9 @@
           + factRow("Registration", ac.r ? esc(ac.r) : null);
       }
     }
-    html += `<button type="button" data-ls-close style="position:absolute;top:4px;right:6px;background:none;border:0;color:#f87171;font-size:13px;cursor:pointer;" aria-label="Close">✕</button>`;
+    html += infoEl.dataset.side
+      ? `<button type="button" data-ls-close style="position:absolute;top:8px;right:10px;min-height:38px;padding:6px 12px;border-radius:8px;background:rgba(127,29,29,0.85);border:1px solid #f87171;color:#fff1f2;font-weight:700;font-size:13px;cursor:pointer;" aria-label="Close and show the aircraft map">✕ Aircraft map</button>`
+      : `<button type="button" data-ls-close style="position:absolute;top:4px;right:6px;background:none;border:0;color:#f87171;font-size:13px;cursor:pointer;" aria-label="Close">✕</button>`;
 
     // Static part (title, photo, description) is rebuilt only when it changes, so the photo
     // doesn't flicker and scrolling isn't reset; the live facts are updated every second.

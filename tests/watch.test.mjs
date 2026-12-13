@@ -60,4 +60,20 @@ env.METOFFICE = service(() => ({ features: [{ geometry: { type: "Polygon", coord
 clock.t += 120000; await run();
 assert.match(spoken.at(-1).speech, /red weather warning/);
 
+// Aircraft range follows the screen: weekdays 25 mi / weekends 50 mi by day, 100 mi at night
+const rangeAt = async (iso) => { clock.t = Date.parse(iso); return (await call("/home", {}, "correct horse"))[1].aircraftRangeKm; };
+assert.equal(await rangeAt("2026-12-14T12:00:00Z"), 40.2);   // Monday noon
+assert.equal(await rangeAt("2026-12-13T12:00:00Z"), 80.5);   // Sunday noon
+assert.equal(await rangeAt("2026-12-14T22:00:00Z"), 160.9);  // Monday night
+await call("/home", { method: "POST", body: JSON.stringify({ acRange: { auto: true, weekdayMi: 25, weekendMi: 50, nightMi: 100, sky: "day" } }) }, "correct horse");
+assert.equal(await rangeAt("2026-12-14T22:00:00Z"), 40.2, "screen forced to Day mode");
+await call("/home", { method: "POST", body: JSON.stringify({ acRange: { auto: true, weekdayMi: 25, weekendMi: 50, nightMi: 100, sky: "auto" } }) }, "correct horse");
+// An emergency 60 km away: silent on a weekday afternoon, announced at the weekend
+env.METOFFICE = service(() => ({ features: [] }));
+env.AIRCRAFT = service(() => ({ ac: [{ hex: "4ca123", flight: "RYR1", lat: 51.73, lon: -1.66, alt_baro: 20000, squawk: "7700", t: "B738" }] }));
+clock.t = Date.parse("2026-12-15T13:00:00Z"); s = await run();
+assert.ok(!s.alerts.some((a) => a.startsWith("ac:4ca123")), "outside the 25-mile weekday circle");
+clock.t = Date.parse("2026-12-19T13:00:00Z"); s = await run();
+assert.ok(s.alerts.some((a) => a.startsWith("ac:4ca123")), "inside the 50-mile weekend circle");
+
 console.log("watch: all passed");

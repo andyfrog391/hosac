@@ -1760,7 +1760,16 @@
       sound: state.settings.alertSound !== false,
       notify: Boolean(state.settings.alertNotify),
       uavAlarmKm: (Number(state.settings.uavAlarmMi) || 30) * 1.609344,
-      alexaMode: state.settings.alexaMode || "all"
+      alexaMode: state.settings.alexaMode || "all",
+      // The screen's aircraft range, so the round-the-clock watch (Alexa) uses the same circle.
+      acRange: {
+        auto: Boolean(state.settings.aircraftRadiusAuto),
+        weekdayMi: Number(state.settings.aircraftRadiusDayMi) || 25,
+        weekendMi: Number(state.settings.aircraftRadiusWeekendDayMi) || 50,
+        nightMi: Number(state.settings.aircraftRadiusNightMi) || 100,
+        fixedKm: Number(state.settings.aircraftTrackingRadiusKm) || 96.6,
+        sky: (typeof window.getSkyModeState === "function" && window.getSkyModeState().mode) || "auto"
+      }
     }),
     switchView,
     invalidateAllMaps,

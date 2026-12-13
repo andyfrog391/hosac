@@ -306,15 +306,20 @@
     }
     if (root) paint();
   }
-  // Tell the watch how Alexa should announce (Settings → Announce on Alexa). Where home is only
-  // changes with the "Set watch home" button, so a phone opened elsewhere can't move it.
+  // Tell the watch how Alexa should announce (Settings → Announce on Alexa) and the screen's
+  // aircraft range (so Alexa only announces aircraft you can then see on the map). Where home is
+  // only changes with the "Set watch home" button, so a phone opened elsewhere can't move it.
   let modeSent = null;
   function syncPrefs(force) {
-    let mode = "all";
-    try { mode = (window.HOSAC_V2 && window.HOSAC_V2.getAlertPrefs().alexaMode) || "all"; } catch (_) {}
-    if (!force && modeSent === mode) return;
-    modeSent = mode;
-    fetch(`${WATCH_URL}/home`, { method: "POST", headers: watchHeaders(), body: JSON.stringify({ alexaMode: mode }) })
+    let body = { alexaMode: "all" };
+    try {
+      const p = window.HOSAC_V2 && window.HOSAC_V2.getAlertPrefs();
+      if (p) body = { alexaMode: p.alexaMode || "all", acRange: p.acRange };
+    } catch (_) {}
+    const sig = JSON.stringify(body);
+    if (!force && modeSent === sig) return;
+    modeSent = sig;
+    fetch(`${WATCH_URL}/home`, { method: "POST", headers: watchHeaders(), body: sig })
       .then((r) => r.json()).then((j) => { if (!j.ok) modeSent = null; }).catch(() => { modeSent = null; });
   }
   async function watchCall(method, body) {
@@ -504,6 +509,9 @@
 
   window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity, watchHealthy, log: () => shownActivity(), syncPrefs: () => syncPrefs(true), getWatchHome, setWatchHome, setPassphrase, hasPassphrase, kmFromHere: (lat, lon) => { const h = home(); return kmBetween(h.lat, h.lon, lat, lon); } };
   setTimeout(() => { syncPrefs(); pollWatch(); }, 8000);
+  // Range settings and Day / Night mode can change at any time; only sends when something changed.
+  setInterval(() => syncPrefs(), 60 * 1000);
+  window.addEventListener("hosac:sky-mode-changed", () => setTimeout(() => syncPrefs(), 2000));
   setInterval(pollWatch, 2 * 60 * 1000);
   window.addEventListener("hosac:ships", publish);
   window.addEventListener("hosac:traffic", publish);

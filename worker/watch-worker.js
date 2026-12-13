@@ -1,7 +1,8 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.7
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.8
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
-//     police, SAR by callsign or UK squawk) near home
+//     police, SAR by callsign or UK squawk) inside the same aircraft range as the screen
+//     (Settings: weekdays / weekends by day, night), so anything announced is also on the map
 //   - distress beacons and rescue / patrol boats under way (Open Waters AIS via hosac-ships)
 //   - road closures and accidents nearby, and the Severn crossings (National Highways via hosac-roads)
 //   - Met Office Amber and Red weather warnings that cover home (via hosac-metoffice-warnings)
@@ -14,7 +15,8 @@
 // X-Horizon-Key header (screens keep it in Settings). Without the secret set, they all refuse.
 // GET  /activity   →  last 24 h of activity
 // GET  /home       →  { home, alexaMode }
-// POST /home       →  { alexaMode } (Settings → Announce on Alexa: all / alarms / off), and
+// POST /home       →  { alexaMode, acRange } (Announce on Alexa: all / alarms / off; the screen's
+//                     aircraft range: { auto, weekdayMi, weekendMi, nightMi, fixedKm, sky }), and
 //                     { setHome: true, lat, lon } only from the "Set watch home" button
 // POST /notify     →  passed on to hosac-notify (a screen's own alert)
 // POST /test       →  Alexa test, via hosac-notify
@@ -23,10 +25,30 @@
 // POST /run        →  run a check now
 // GET  /health     →  last run and what it saw (no passphrase needed; no locations in it)
 
-const VERSION = "0.7";
+const VERSION = "0.8";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
-const AIR_RADIUS_NM = 60;
+const AIR_MAX_NM = 200;
+// The screen's aircraft range (sent by the tablet; these are the defaults until it does).
+const DEFAULT_AC_RANGE = { auto: true, weekdayMi: 25, weekendMi: 50, nightMi: 100, fixedKm: 96.6, sky: "auto" };
+const MI_KM = 1.609344;
+// Sun altitude in degrees (good to a fraction of a degree), for day / night like the screen's Auto mode.
+function sunAltitude(ms, lat, lon) {
+  const r = Math.PI / 180, d = ms / 86400000 - 10957.5;
+  const g = (357.529 + 0.98560028 * d) * r, q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * r, e = (23.439 - 0.00000036 * d) * r;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const ha = (((18.697374558 + 24.06570982441908 * d) % 24) * 15 + lon) * r - ra;
+  return Math.asin(Math.sin(lat * r) * Math.sin(dec) + Math.cos(lat * r) * Math.cos(dec) * Math.cos(ha)) / r;
+}
+function aircraftRangeKm(range, home, ms) {
+  const g = { ...DEFAULT_AC_RANGE, ...(range || {}) };
+  if (!g.auto) return Math.min(600, Math.max(10, Number(g.fixedKm) || DEFAULT_AC_RANGE.fixedKm));
+  const night = g.sky === "night" ? true : g.sky === "day" ? false : sunAltitude(ms, home.lat, home.lon) < -0.833;
+  const wd = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short" }).format(new Date(ms));
+  const mi = night ? g.nightMi : (wd === "Sat" || wd === "Sun") ? g.weekendMi : g.weekdayMi;
+  return Math.max(5, Math.min(370, Number(mi) || 25)) * MI_KM;
+}
 const SHIP_RADIUS_KM = 60;
 const SAR_ALERT_KM = 30;
 const ACTIVE_KN = 3;
@@ -144,6 +166,7 @@ async function watch(env) {
   const now = Date.now();
   await ensureSchema(env);
   const home = (await kvGet(env, "home")) || DEFAULT_HOME;
+  const airKm = aircraftRangeKm(await kvGet(env, "acRange"), home, now);
   const errors = [];
   const safe = (p, what) => p.catch((e) => { errors.push(`${what}: ${String(e.message || e).slice(0, 120)}`); return null; });
   // The roads worker reads National Highways' big reply only when asked to here (one request each
@@ -151,7 +174,7 @@ async function watch(env) {
   await Promise.all(["unplanned", "planned"].map((type) =>
     env.ROADS.fetch(new Request(`https://internal/refresh?type=${type}`, { method: "POST", headers: { Origin: ORIGIN } })).then((r) => r.text()).catch(() => null)));
   const [air, sea, roads, bridges, metoffice] = await Promise.all([
-    safe(getJson(env.AIRCRAFT, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${AIR_RADIUS_NM}`), "aircraft"),
+    safe(getJson(env.AIRCRAFT, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${Math.min(AIR_MAX_NM, Math.ceil(airKm / 1.852))}`), "aircraft"),
     safe(getJson(env.SHIPS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${SHIP_RADIUS_KM}`), "ships"),
     safe(getJson(env.ROADS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${ROAD_RADIUS_KM}`), "roads"),
     safe(getJson(env.ROADS, `/bridges`), "bridges"),
@@ -171,6 +194,7 @@ async function watch(env) {
     if (!emg && !svc) continue;
     const cs = String(ac.flight || ac.r || ac.hex || "Aircraft").trim();
     const km = kmBetween(home.lat, home.lon, lat, lon);
+    if (km > airKm) continue; // outside the screen's circle
     const alt = Number(ac.alt_baro);
     active.push({ kind: "air", id: String(ac.hex || cs).toLowerCase(), name: cs, label: emg ? `${emg} (${sq})` : svc, lat, lon,
       detail: [ac.t, Number.isFinite(alt) ? `${Math.round(alt)} ft` : "", sq ? `squawk ${sq}` : ""].filter(Boolean).join(" · ") });
@@ -327,7 +351,7 @@ async function watch(env) {
   }
 
   if (overnightChanged) stmts.push(kvPut(env, "overnight", overnight));
-  const summary = { at: now, home, active: active.length, byKind: active.reduce((m, a) => ((m[a.kind] = (m[a.kind] || 0) + 1), m), {}), alerts: sent, errors };
+  const summary = { at: now, home, airRangeKm: Math.round(airKm * 10) / 10, active: active.length, byKind: active.reduce((m, a) => ((m[a.kind] = (m[a.kind] || 0) + 1), m), {}), alerts: sent, errors };
   stmts.push(kvPut(env, "lastRun", summary));
   await env.DB.batch(stmts);
   if (errors.length) console.warn(JSON.stringify({ hosac: "watch-partial", errors }));
@@ -348,7 +372,7 @@ export default {
     if (url.pathname === "/health") {
       await ensureSchema(env);
       const last = await kvGet(env, "lastRun");
-      return json({ ok: true, version: VERSION, lastRun: last ? { at: new Date(last.at).toISOString(), ageSec: Math.round((Date.now() - last.at) / 1000), active: last.active, byKind: last.byKind, alertsSent: (last.alerts || []).length, errors: last.errors } : null }, 200, null);
+      return json({ ok: true, version: VERSION, lastRun: last ? { at: new Date(last.at).toISOString(), ageSec: Math.round((Date.now() - last.at) / 1000), active: last.active, airRangeKm: last.airRangeKm, byKind: last.byKind, alertsSent: (last.alerts || []).length, errors: last.errors } : null }, 200, null);
     }
     if (!originOk(origin)) return json({ ok: false, error: "Forbidden" }, 403, null);
     if (!env.HORIZON_KEY) return json({ ok: false, error: "no-passphrase-set", detail: "Add the HORIZON_KEY secret to hosac-watch" }, 401, origin);
@@ -371,7 +395,7 @@ export default {
       return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin, Vary: "Origin" } });
     }
     if (url.pathname === "/home" && request.method === "GET") {
-      return json({ ok: true, home: (await kvGet(env, "home")) || DEFAULT_HOME, alexaMode: (await kvGet(env, "alexaMode")) || "all" }, 200, origin);
+      { const h = (await kvGet(env, "home")) || DEFAULT_HOME; const rg = await kvGet(env, "acRange"); return json({ ok: true, home: h, alexaMode: (await kvGet(env, "alexaMode")) || "all", aircraftRangeKm: Math.round(aircraftRangeKm(rg, h, Date.now()) * 10) / 10 }, 200, origin); }
     }
 
     if (url.pathname === "/activity" && request.method === "GET") {
@@ -390,7 +414,12 @@ export default {
         await kvPut(env, "home", { lat: +lat.toFixed(4), lon: +lon.toFixed(4) }).run();
       }
       if (["all", "alarms", "off"].includes(b.alexaMode)) await kvPut(env, "alexaMode", b.alexaMode).run();
-      return json({ ok: true, home: (await kvGet(env, "home")) || DEFAULT_HOME, alexaMode: (await kvGet(env, "alexaMode")) || "all" }, 200, origin);
+      if (b.acRange && typeof b.acRange === "object") {
+        const n = (v, lo, hi, def) => { const x = Number(v); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : def; };
+        const a = b.acRange;
+        await kvPut(env, "acRange", { auto: a.auto !== false, weekdayMi: n(a.weekdayMi, 5, 370, 25), weekendMi: n(a.weekendMi, 5, 370, 50), nightMi: n(a.nightMi, 5, 370, 100), fixedKm: n(a.fixedKm, 10, 600, 96.6), sky: ["auto", "day", "night"].includes(a.sky) ? a.sky : "auto" }).run();
+      }
+      { const h = (await kvGet(env, "home")) || DEFAULT_HOME; const rg = await kvGet(env, "acRange"); return json({ ok: true, home: h, alexaMode: (await kvGet(env, "alexaMode")) || "all", aircraftRangeKm: Math.round(aircraftRangeKm(rg, h, Date.now()) * 10) / 10 }, 200, origin); }
     }
     if (url.pathname === "/clear" && request.method === "POST") {
       await env.DB.prepare("DELETE FROM activity WHERE ended = 1").run();

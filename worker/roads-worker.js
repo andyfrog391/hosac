@@ -1,4 +1,4 @@
-// Horizon roads worker (hosac-roads) v0.8
+// Horizon roads worker (hosac-roads) v0.9
 // Unplanned road and lane closures (accidents, breakdowns, emergencies) near you, from the
 // National Highways Road and Lane Closures data service (DATEX II v3.4), free under the Open
 // Government Licence. Covers England's strategic road network: motorways and major A-roads.
@@ -17,8 +17,10 @@
 // POST /refresh, which the round-the-clock watch (hosac-watch) calls every 2 minutes. The result
 // is kept small in KV (binding ROADS_KV) and every other request just reads that. Roadworks are
 // re-read hourly, and an unchanged list isn't written again (saves processing and KV writes).
+// v0.9: the watch fetches one National Highways page per request (step=page), then hands the
+// pages back to be stored (step=store), so no single request parses the whole national list.
 
-const VERSION = "0.8";
+const VERSION = "0.9";
 const API = "https://api.data.nationalhighways.co.uk/roads/v2.0/closures";
 const UA = "HOSAC road incidents display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 const TTL_MS = 3 * 60 * 1000;
@@ -304,18 +306,35 @@ function windowParams(type = "unplanned") {
   return `closureType=${type}&startDateTime=${encodeURIComponent(iso(from))}&endDateTime=${encodeURIComponent(iso(to))}`;
 }
 
+// One page of National Highways' reply, normalised (roadworks cut to the home region straight away).
+async function loadPage(env, type, cursor) {
+  const url = `${API}?${windowParams(type)}${cursor ? `&pageCursor=${encodeURIComponent(cursor)}` : ""}`;
+  const { res, data } = await nhGet(env, url);
+  const records = [];
+  for (const x of extractRecords(data)) {
+    const n = normalise(x);
+    if (!n) continue;
+    n.planned = type === "planned";
+    if (!n.planned || inRegion(n)) records.push(n);
+  }
+  return { records, cursor: nextCursor(res, data) };
+}
+const maxPagesFor = (type) => (type === "planned" ? PLANNED_MAX_PAGES : MAX_PAGES);
+
 async function loadNational(env, type = "unplanned") {
   const records = [];
-  const maxPages = type === "planned" ? PLANNED_MAX_PAGES : MAX_PAGES;
+  const maxPages = maxPagesFor(type);
   let cursor = null, pages = 0, more = false;
   do {
-    const url = `${API}?${windowParams(type)}${cursor ? `&pageCursor=${encodeURIComponent(cursor)}` : ""}`;
-    const { res, data } = await nhGet(env, url);
+    const page = await loadPage(env, type, cursor);
     pages++;
-    for (const x of extractRecords(data)) { const n = normalise(x); if (n) { n.planned = type === "planned"; records.push(n); } }
-    cursor = nextCursor(res, data);
+    for (const r of page.records) records.push(r);
+    cursor = page.cursor;
     if (cursor && pages >= maxPages) { more = true; break; }
   } while (cursor);
+  return finalise(records, pages, more);
+}
+function finalise(records, pages, more) {
   // Drop records that have ended.
   const now = Date.now();
   const live = records.filter((r) => !(r.end && Date.parse(r.end) < now) && !/inactive|suspended/i.test(r.status || ""));
@@ -355,8 +374,8 @@ async function getStored(env, type) {
 // A short fingerprint of a list, so an unchanged one isn't stored again.
 const listSig = (records) => records.map((r) => `${r.id}~${r.status || ""}~${r.end || ""}~${r.fullClosure ? 1 : 0}~${r.lanes || ""}`).sort().join("|");
 const checkedAt = { unplanned: 0, planned: 0 }; // when this copy last checked (may be newer than the stored "at")
-async function refreshType(env, type, stored) {
-  const loaded = await runShared(inflight, type, () => loadNational(env, type));
+async function refreshType(env, type, stored, preloaded) {
+  const loaded = preloaded || await runShared(inflight, type, () => loadNational(env, type));
   const value = type === "planned" ? { ...loaded, records: loaded.records.filter(inRegion) } : loaded;
   value.sig = listSig(value.records);
   checkedAt[type] = Date.now();
@@ -370,13 +389,22 @@ async function refreshType(env, type, stored) {
   if (env.ROADS_KV) await env.ROADS_KV.put(KV_KEY[type], JSON.stringify(value));
   return value;
 }
+const REFRESH_EVERY = { unplanned: UNPLANNED_REFRESH_MS, planned: PLANNED_TTL_MS };
+// Is a refresh of this list due? Returns { due: false, why } or { due: true, kv } (kv = what's stored).
+async function dueCheck(env, type) {
+  const every = REFRESH_EVERY[type];
+  if (checkedAt[type] && Date.now() - checkedAt[type] < every) return { due: false, why: `checked ${Math.round((Date.now() - checkedAt[type]) / 1000)} s ago` };
+  const kv = await kvRead(env, type);
+  if (kv && kv.at && Date.now() - kv.at < every) return { due: false, why: `fresh (${Math.round((Date.now() - kv.at) / 1000)} s)` };
+  return { due: true, kv };
+}
 async function refresh(env, only) {
   const out = {};
-  for (const [type, every] of [["unplanned", UNPLANNED_REFRESH_MS], ["planned", PLANNED_TTL_MS]]) {
+  for (const type of ["unplanned", "planned"]) {
     if (only && only !== type) continue;
-    if (checkedAt[type] && Date.now() - checkedAt[type] < every) { out[type] = `checked ${Math.round((Date.now() - checkedAt[type]) / 1000)} s ago`; continue; }
-    const kv = await kvRead(env, type);
-    if (kv && kv.at && Date.now() - kv.at < every) { out[type] = `fresh (${Math.round((Date.now() - kv.at) / 1000)} s)`; continue; }
+    const d = await dueCheck(env, type);
+    if (!d.due) { out[type] = d.why; continue; }
+    const kv = d.kv;
     try {
       const v = await refreshType(env, type, kv);
       out[type] = `${v.unchanged ? "unchanged" : "refreshed"}: ${v.records.length} records`;
@@ -386,6 +414,44 @@ async function refresh(env, only) {
     }
   }
   return out;
+}
+
+// Paged refresh (used by hosac-watch). Parsing several big National Highways pages in one request
+// can use far more CPU than the free plan allows, so the watch asks for one page per request:
+//   POST /refresh?type=T&step=page&page=N[&cursor=C]  one page's records (a JSON array).
+//        Headers: X-Due: 0 when nothing is due (page 1 only), X-Next-Cursor when there's another
+//        page to fetch, X-More: 1 when the page limit cut the list short.
+//   POST /refresh?type=T&step=store  body {"pages":n,"more":bool,"parts":[[...],[...]]}: the pages
+//        joined, finished closures dropped, and stored (unless unchanged).
+async function refreshPage(env, type, url, origin) {
+  const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+  const cursor = url.searchParams.get("cursor") || null;
+  const headers = (extra) => ({ "Access-Control-Allow-Origin": origin, Vary: "Origin", "Content-Type": "application/json", "Cache-Control": "no-store", ...extra });
+  if (page === 1) {
+    const d = await dueCheck(env, type);
+    if (!d.due) return new Response("[]", { status: 200, headers: headers({ "X-Due": "0", "X-Status": d.why }) });
+  }
+  try {
+    const p = await loadPage(env, type, page === 1 ? null : cursor);
+    const extra = { "X-Due": "1" };
+    if (p.cursor && page < maxPagesFor(type)) extra["X-Next-Cursor"] = p.cursor;
+    else if (p.cursor) extra["X-More"] = "1";
+    return new Response(JSON.stringify(p.records), { status: 200, headers: headers(extra) });
+  } catch (err) {
+    logFailure(type, err);
+    return json({ ok: false, error: String((err && err.message) || err).slice(0, 200) }, 502, origin);
+  }
+}
+async function refreshStore(env, type, request, origin) {
+  let body;
+  try { body = await request.json(); } catch (_) { return json({ ok: false, error: "bad body" }, 400, origin); }
+  const parts = Array.isArray(body && body.parts) ? body.parts : null;
+  if (!parts || !parts.length) return json({ ok: false, error: "no pages" }, 400, origin);
+  const records = [];
+  for (const part of parts) if (Array.isArray(part)) for (const r of part) if (r && r.id && Number.isFinite(r.lat) && Number.isFinite(r.lon)) records.push(r);
+  const loaded = finalise(records, parts.length, Boolean(body.more));
+  const v = await refreshType(env, type, await kvRead(env, type), loaded);
+  return json({ ok: true, version: VERSION, refresh: { [type]: `${v.unchanged ? "unchanged" : "refreshed"}: ${v.records.length} records (${parts.length} page${parts.length === 1 ? "" : "s"})` } }, 200, origin);
 }
 
 async function getPlanned(env) {
@@ -505,6 +571,9 @@ export default {
 
     if (url.pathname === "/refresh") {
       const only = ["unplanned", "planned"].includes(url.searchParams.get("type")) ? url.searchParams.get("type") : null;
+      const step = url.searchParams.get("step");
+      if (only && step === "page") return refreshPage(env, only, url, origin);
+      if (only && step === "store") return refreshStore(env, only, request, origin);
       return json({ ok: true, version: VERSION, refresh: await refresh(env, only) }, 200, origin);
     }
 

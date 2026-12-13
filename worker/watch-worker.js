@@ -1,4 +1,4 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.8
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.9
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) inside the same aircraft range as the screen
@@ -25,7 +25,7 @@
 // POST /run        →  run a check now
 // GET  /health     →  last run and what it saw (no passphrase needed; no locations in it)
 
-const VERSION = "0.8";
+const VERSION = "0.9";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_MAX_NM = 200;
@@ -161,6 +161,33 @@ async function ensureSchema(env) {
   ]);
 }
 
+// ---------------- roads refresh, one National Highways page per request ----------------
+// hosac-roads answers step=page with one page's records and the next page's cursor (header), and
+// X-Due: 0 when its stored list is still fresh. The pages' text is passed back untouched to
+// step=store, so this Worker never parses them.
+const ROADS_PAGE_LIMIT = 8; // hosac-roads stops sooner (5 pages of incidents, 6 of roadworks)
+async function refreshRoads(env, type) {
+  const call = (q, body) => env.ROADS.fetch(new Request(`https://internal/refresh?type=${type}&${q}`, {
+    method: "POST", headers: { Origin: ORIGIN, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body } : {})
+  }));
+  const parts = [];
+  let cursor = "", more = false;
+  for (let page = 1; page <= ROADS_PAGE_LIMIT; page++) {
+    const r = await call(`step=page&page=${page}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+    const text = await r.text();
+    if (!r.ok) throw new Error(`page ${page}: HTTP ${r.status} ${text.slice(0, 80)}`);
+    if (r.headers.get("X-Due") === "0") return "not due";
+    parts.push(text);
+    more = r.headers.get("X-More") === "1";
+    cursor = r.headers.get("X-Next-Cursor") || "";
+    if (!cursor) break;
+  }
+  const s = await call("step=store", `{"pages":${parts.length},"more":${more},"parts":[${parts.join(",")}]}`);
+  const out = await s.text();
+  if (!s.ok) throw new Error(`store: HTTP ${s.status} ${out.slice(0, 80)}`);
+  return out;
+}
+
 // ---------------- one watch run ----------------
 async function watch(env) {
   const now = Date.now();
@@ -169,10 +196,10 @@ async function watch(env) {
   const airKm = aircraftRangeKm(await kvGet(env, "acRange"), home, now);
   const errors = [];
   const safe = (p, what) => p.catch((e) => { errors.push(`${what}: ${String(e.message || e).slice(0, 120)}`); return null; });
-  // The roads worker reads National Highways' big reply only when asked to here (one request each
-  // for incidents and roadworks), so screens never have to; it stores the result for everyone.
+  // The roads worker reads National Highways' big reply only when asked to here, so screens never
+  // have to; it stores the result for everyone. One request per page keeps each one light on CPU.
   await Promise.all(["unplanned", "planned"].map((type) =>
-    env.ROADS.fetch(new Request(`https://internal/refresh?type=${type}`, { method: "POST", headers: { Origin: ORIGIN } })).then((r) => r.text()).catch(() => null)));
+    refreshRoads(env, type).catch((e) => { errors.push(`roads-refresh ${type}: ${String(e.message || e).slice(0, 120)}`); })));
   const [air, sea, roads, bridges, metoffice] = await Promise.all([
     safe(getJson(env.AIRCRAFT, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${Math.min(AIR_MAX_NM, Math.ceil(airKm / 1.852))}`), "aircraft"),
     safe(getJson(env.SHIPS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${SHIP_RADIUS_KM}`), "ships"),

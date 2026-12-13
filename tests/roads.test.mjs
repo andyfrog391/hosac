@@ -36,3 +36,43 @@ assert.ok(j.incidents.length >= 3);
 const bad = await w.fetch(new Request("https://r/?lat=51.73&lon=-2.53", { headers: { Origin: "null" } }), env);
 assert.equal(bad.status, 403, "only the real site may call");
 console.log("roads: all passed");
+
+// Paged refresh (v0.9): one National Highways page per request, then stored in one go.
+{
+  const w2 = w; // same module (and its memory) as above
+  clock.t += 10 * 60e3; // the incidents list is due again
+  const store2 = new Map(); let puts2 = 0;
+  const env2 = { NH_API_KEY: "k", ROADS_KV: { get: async (k) => (store2.has(k) ? JSON.parse(store2.get(k)) : null), put: async (k, v) => { puts2++; store2.set(k, v); } } };
+  const realFetch = globalThis.fetch;
+  let pageCalls = 0;
+  // Two pages: the first hands back a cursor in the x-next header.
+  globalThis.fetch = async (u) => {
+    pageCalls++;
+    const second = String(u).includes("pageCursor=");
+    const res = await realFetch(u);
+    const body = JSON.parse(await res.text());
+    if (!second) body.D2Payload.situation = body.D2Payload.situation.slice(0, 1);
+    else body.D2Payload.situation = body.D2Payload.situation.slice(1);
+    return new Response(JSON.stringify(body), { status: 200, headers: second ? {} : { "x-next": "abc" } });
+  };
+  const post = (q, body) => w2.fetch(new Request(`https://r/refresh?type=unplanned&${q}`, { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/json" }, ...(body ? { body } : {}) }), env2);
+  let p1 = await post("step=page&page=1");
+  assert.equal(p1.headers.get("X-Due"), "1");
+  assert.equal(p1.headers.get("X-Next-Cursor"), "abc");
+  const t1 = await p1.text();
+  assert.equal(JSON.parse(t1).length, 1);
+  let p2 = await post("step=page&page=2&cursor=abc");
+  assert.equal(p2.headers.get("X-Next-Cursor"), null, "last page");
+  const t2 = await p2.text();
+  assert.equal(puts2, 0, "pages alone store nothing");
+  const s = await (await post("step=store", `{"pages":2,"more":false,"parts":[${t1},${t2}]}`)).json();
+  assert.match(s.refresh.unplanned, /^refreshed: 2 records \(2 pages\)/);
+  assert.equal(puts2, 1);
+  assert.equal(JSON.parse(store2.get("nat:unplanned")).records.length, 2);
+  // Straight after: nothing due.
+  const p3 = await post("step=page&page=1");
+  assert.equal(p3.headers.get("X-Due"), "0");
+  assert.equal(pageCalls, 2, "no National Highways call when nothing is due");
+  globalThis.fetch = realFetch;
+  console.log("roads paged refresh: all passed");
+}

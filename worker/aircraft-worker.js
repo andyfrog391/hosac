@@ -1,4 +1,4 @@
-// HOSAC aircraft worker — v1.6 (origin-locked to HOSAC, near-live cache, time budget, failure logging)
+// HOSAC aircraft worker — v1.7 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow)
 // Feeds, in order: adsb.lol, adsb.fi (both ADSBExchange-v2 format), airplanes.live (off until
 // registered) and, only when all of those fail, OpenSky Network as a last resort (see OPENSKY_* below).
 // Routes:
@@ -84,10 +84,16 @@ const MERGE_GRACE_MS = 450;
 // A feed that answers 403 is blocking us (adsb.fi blocks Cloudflare Worker IPs;
 // airplanes.live needs registration). Don't keep asking it every few seconds.
 const BLOCKED_COOLDOWN_MS = 15 * 60 * 1000;
+// adsb.fi refuses Cloudflare's servers nearly every time (403 with an HTML page), so once it has
+// refused, leave it alone for longer. (Each Worker copy keeps its own note, so it's still re-tried now and then.)
+const BLOCKED_COOLDOWN_BY_FEED = { "adsb.fi": 2 * 60 * 60 * 1000 };
 // HOSAC gives up on a request after 6.5 s, so answer within this budget with the best data we have.
 const RESPONSE_BUDGET_MS = 5000;
 // OpenSky is only tried if at least this much of the budget is left.
 const OPENSKY_MIN_TIME_MS = 1200;
+// If the community feeds haven't produced anything after this long, start OpenSky alongside them
+// instead of waiting for their full timeout (which left OpenSky too little time and it timed out).
+const OPENSKY_HEDGE_MS = 2000;
 
 function jsonResponse(obj, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(obj), {
@@ -144,7 +150,7 @@ async function fetchJsonWithTimeout(feedName, feedUrl, cfOptions = undefined, ti
 
     if (res.status === 403) {
       feedBlockedReason.set(feedName, "HTTP 403");
-      setCooldown(feedName, BLOCKED_COOLDOWN_MS);
+      setCooldown(feedName, BLOCKED_COOLDOWN_BY_FEED[feedName] || BLOCKED_COOLDOWN_MS);
     } else if (res.ok) {
       feedBlockedReason.delete(feedName);
     }
@@ -449,7 +455,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.6",
+        version: "1.7",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         adsbOneEnabled: ADSB_ONE_ENABLED,
@@ -587,17 +593,30 @@ async function handleRequest(request, env, ctx) {
         } catch (_) {}
       }
 
+      // OpenSky is the last resort. It starts early (OPENSKY_HEDGE_MS) if the community feeds are slow,
+      // or straight away once they have all failed; its answer is used only if theirs never comes.
+      let openskyPromise = null;
+      const startOpenSky = () => {
+        if (openskyPromise || !OPENSKY_ENABLED) return openskyPromise;
+        const left = RESPONSE_BUDGET_MS - (Date.now() - startedAt);
+        if (left < OPENSKY_MIN_TIME_MS) return null;
+        openskyPromise = fetchOpenSkyCircle(lat, lon, dist, env, left - 200);
+        return openskyPromise;
+      };
+      const openskyHedge = setTimeout(startOpenSky, OPENSKY_HEDGE_MS);
       let raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs);
+      clearTimeout(openskyHedge);
       const errors = raced.errors;
 
-      // Every community feed failed: try OpenSky before falling back to old data.
-      const timeLeft = RESPONSE_BUDGET_MS - (Date.now() - startedAt);
-      if (!raced.res && OPENSKY_ENABLED && timeLeft >= OPENSKY_MIN_TIME_MS) {
-        const os = await fetchOpenSkyCircle(lat, lon, dist, env, timeLeft - 200);
-        if (os.ok) {
-          raced = { feedNames: ["opensky"], res: { now: os.now, ac: os.ac }, errors };
-        } else {
-          errors.push({ feed: "opensky", error: os.error });
+      if (!raced.res) {
+        const pending = startOpenSky();
+        if (pending) {
+          const os = await pending;
+          if (os.ok) {
+            raced = { feedNames: ["opensky"], res: { now: os.now, ac: os.ac }, errors };
+          } else {
+            errors.push({ feed: "opensky", error: os.error });
+          }
         }
       }
 

@@ -486,6 +486,7 @@
         return "airliner";
     }
     window.isUAV = isUAV;
+    window.HOSAC_aircraftShape = (ac) => getAircraftShape(ac); // used by the cockpit view (aircraft-cockpit.js)
 
     function acMatchesFilter(ac, filterKey = activeFilter) {
         const key = String(filterKey || "all").toLowerCase();

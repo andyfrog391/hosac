@@ -823,6 +823,7 @@
     reportWeatherHealth("live", `${temp != null ? Math.round(temp) + "°C" : "OK"} · ${rainEval.label}`);
   }
 
+  let weatherRetries = 0, weatherRetryTimer = null;
   async function fetchWeatherAndRender() {
     const { lat, lon } = getCoords();
     const reqId = ++weatherReqId;
@@ -846,6 +847,8 @@
       if (reqId !== weatherReqId) return; // a newer request (new location) superseded this one
       window.latestWeatherData = data;
       lastWeatherOkAt = Date.now();
+      weatherRetries = 0;
+      clearTimeout(weatherRetryTimer);
       renderWeatherFromData(data);
       if (isForecastLayer()) {
         const host = getEmbedHost();
@@ -854,9 +857,15 @@
     } catch (err) {
       if (reqId !== weatherReqId) return;
       const reason = err && err.name === "AbortError" ? "timed out" : (err.message || "fetch failed");
+      // Open-Meteo hiccups (503s, timeouts) are usually brief: try again in 1, 2, then 4 minutes
+      // rather than waiting for the next 10-minute refresh.
+      weatherRetries = Math.min(weatherRetries + 1, 3);
+      clearTimeout(weatherRetryTimer);
+      const retryMin = 2 ** (weatherRetries - 1);
+      weatherRetryTimer = setTimeout(fetchWeatherAndRender, retryMin * 60 * 1000);
       if (window.latestWeatherData) {
         setText("wx-rain-intel-badge", "Cached");
-        reportWeatherHealth("cached", `Open-Meteo ${reason} — showing last data`);
+        reportWeatherHealth("cached", `Open-Meteo ${reason} — showing last data, retrying in ${retryMin} min`);
       } else {
         const msg = `Weather error (${reason})`;
         setText("card-wx-forecast", msg);

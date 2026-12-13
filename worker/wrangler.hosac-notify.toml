@@ -1,0 +1,12 @@
+# Cloudflare deploy settings for the "hosac-notify" Worker (alerts to Alexa).
+# For deploying notify-worker.js with Wrangler by hand (npx wrangler deploy --config this-file). HOSAC normally deploys through the Cloudflare API.
+name = "hosac-notify"
+main = "notify-worker.js"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+# Secrets VM_TOKEN, VM_DEVICES and NOTIFYME_CODE are set in the Cloudflare dashboard and never touched by a deploy.
+keep_vars = true
+
+[observability]
+enabled = true

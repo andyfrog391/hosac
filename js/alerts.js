@@ -1103,6 +1103,7 @@
     const quiet = isQuietHours();
     if (prefs.sound && !quiet) playTone(alarm);
     if (!quiet) wakeAndSpeak(fresh, prefs);
+    sendToAlexa(fresh, prefs);
     showAlertBanner(fresh);
     if (prefs.notify) {
       // One notification per new alert, capped so a burst of flood areas doesn't flood the desktop.
@@ -1112,6 +1113,40 @@
       }
     }
   }
+
+  // Alexa (hosac-notify Worker → Voice Monkey; Notify Me during quiet hours). Each screen sends its
+  // own copy; the Worker passes each alert on once.
+  const NOTIFY_URL = "https://hosac-notify.andrew-froggatt01.workers.dev";
+  function alexaHealth(st, d) {
+    try { if (window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth) window.HOSAC_V2.updateFeedHealth("alexa", st, d); } catch (_) {}
+  }
+  function sendToAlexa(fresh, prefs) {
+    const mode = prefs.alexaMode || "all";
+    if (mode === "off") return;
+    const list = fresh.filter((ev) => mode === "all" || ev.urgent || ev.alarm).slice(0, 3);
+    for (const ev of list) {
+      fetch(`${NOTIFY_URL}/notify`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: ev.key, level: ev.urgent || ev.alarm ? "alarm" : "soft", title: ev.title, body: ev.body, speech: ev.speech || "" })
+      }).then((r) => r.json()).then((j) => {
+        if (j.ok && j.skipped) alexaHealth("live", `Last alert not sent (${j.skipped}) · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+        else if (j.ok) alexaHealth("live", `Last alert sent via ${j.via} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+        else if (/not set/i.test(j.error || "")) alexaHealth("idle", "Voice Monkey not set up yet (hosac-notify secrets)");
+        else alexaHealth("offline", `Failed: ${j.error || "unknown"}`);
+      }).catch((err) => alexaHealth("offline", `hosac-notify unreachable (${err && err.message || err})`));
+    }
+  }
+  window.HOSAC_testAlexa = async function () {
+    try {
+      const r = await fetch(`${NOTIFY_URL}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const j = await r.json();
+      if (j.ok) alexaHealth("live", `Test sent via ${j.via}`);
+      else if (j.error !== "quiet-hours") alexaHealth("offline", `Test failed: ${j.error}`);
+      return j;
+    } catch (err) {
+      return { ok: false, error: String(err && err.message || err) };
+    }
+  };
 
   // Fully Kiosk (tablet): wake the screen and read alarms aloud. Needs "Enable JavaScript Interface"
   // in Fully's settings (Advanced Web Settings); does nothing in an ordinary browser.

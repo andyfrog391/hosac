@@ -18,7 +18,8 @@
     weatherWarningRadiusKm: 30,
     alertSound: true,     // tone when a new alert appears
     uavAlarmMi: 30,       // UAVs nearer than this sound the alarm; all inside the circle are logged
-    alertNotify: false    // desktop notification (needs browser permission)
+    alertNotify: false,   // desktop notification (needs browser permission)
+    alexaMode: "all"      // Alexa announcements via hosac-notify: "all" | "alarms" | "off"
   };
 
   const state = {
@@ -137,6 +138,7 @@
       aurora: { status: "cached", detail: "Awaiting aurora data", updatedAt: null },
       ships: { status: "cached", detail: "Awaiting ship data", updatedAt: null },
       roads: { status: "cached", detail: "Awaiting road data", updatedAt: null },
+      alexa: { status: "idle", detail: "Waiting for the first alert", updatedAt: null },
       satellites: { status: "idle", detail: "Loads with Live Sky", updatedAt: null },
       rail: { status: "idle", detail: "Loads when the Transport board is open", updatedAt: null }
     };
@@ -181,6 +183,7 @@
     rail: "Rail Departures",
     ships: "Ships (Open Waters AIS)",
     roads: "Road incidents (National Highways)",
+    alexa: "Alexa announcements (Voice Monkey)",
     aurora: "Aurora (AuroraWatch UK / NOAA)",
     satellites: "Satellite Data (CelesTrak)",
     radar: "Rain Radar",
@@ -1356,6 +1359,16 @@
           <input type="checkbox" id="opt-alert-notify" ${state.settings.alertNotify ? "checked" : ""}>
           <span>Show desktop notifications for new alerts</span>
         </label>
+        <label class="v2-setting-row">
+          <span>Announce on Alexa</span>
+          <select id="opt-alexa-mode" style="padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;">
+            <option value="all" ${(state.settings.alexaMode || "all") === "all" ? "selected" : ""}>All alerts</option>
+            <option value="alarms" ${state.settings.alexaMode === "alarms" ? "selected" : ""}>Serious only (alarms)</option>
+            <option value="off" ${state.settings.alexaMode === "off" ? "selected" : ""}>Off</option>
+          </select>
+          <button type="button" id="v2-test-alexa-btn" style="${ACTION_BTN_STYLE}">Test Alexa</button>
+        </label>
+        <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">Through Voice Monkey (set up on the hosac-notify Worker). Nothing is spoken 21:30–07:00; if Notify Me is set up, those alerts arrive as a silent Alexa notification instead. <span id="opt-alexa-note"></span></p>
         <div class="v2-overlay-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
           <button type="button" id="v2-test-alert-btn" style="${ACTION_BTN_STYLE}">Test Alert</button>
           <small id="opt-alert-notify-note" style="color:#94a3b8;"></small>
@@ -1505,6 +1518,18 @@
       box.checked = state.settings.alertNotify;
       saveSettings();
       describeNotifyPermission();
+    });
+
+    document.getElementById("opt-alexa-mode")?.addEventListener("change", (e) => {
+      state.settings.alexaMode = ["all", "alarms", "off"].includes(e.target.value) ? e.target.value : "all";
+      saveSettings();
+    });
+    document.getElementById("v2-test-alexa-btn")?.addEventListener("click", async (e) => {
+      e.preventDefault();
+      const note = document.getElementById("opt-alexa-note");
+      if (note) note.textContent = "Sending…";
+      const r = typeof window.HOSAC_testAlexa === "function" ? await window.HOSAC_testAlexa() : { ok: false, error: "not loaded" };
+      if (note) note.textContent = r.ok ? `✓ Sent via ${r.via}.` : `✗ ${r.detail || r.error || "Failed"}`;
     });
 
     document.getElementById("v2-test-alert-btn")?.addEventListener("click", () => {
@@ -1815,7 +1840,8 @@
     getAlertPrefs: () => ({
       sound: state.settings.alertSound !== false,
       notify: Boolean(state.settings.alertNotify),
-      uavAlarmKm: (Number(state.settings.uavAlarmMi) || 30) * 1.609344
+      uavAlarmKm: (Number(state.settings.uavAlarmMi) || 30) * 1.609344,
+      alexaMode: state.settings.alexaMode || "all"
     }),
     switchView,
     invalidateAllMaps,

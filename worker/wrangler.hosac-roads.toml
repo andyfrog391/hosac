@@ -9,5 +9,10 @@ workers_dev = true
 # Secrets such as NH_API_KEY are never touched by a deploy.
 keep_vars = true
 
+# Stored road data (written by POST /refresh, which hosac-watch calls every 2 minutes).
+[[kv_namespaces]]
+binding = "ROADS_KV"
+id = "e2fb84530cc44400a7b6cc25e2d306a3"
+
 [observability]
 enabled = true

@@ -1,4 +1,4 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.2
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.3
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) near home
@@ -13,7 +13,7 @@
 // POST /clear      →  delete finished entries
 // GET  /health     →  last run and what it saw
 
-const VERSION = "0.2";
+const VERSION = "0.3";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_RADIUS_NM = 60;
@@ -101,6 +101,10 @@ async function watch(env) {
   const home = (await kvGet(env, "home")) || DEFAULT_HOME;
   const errors = [];
   const safe = (p, what) => p.catch((e) => { errors.push(`${what}: ${String(e.message || e).slice(0, 120)}`); return null; });
+  // The roads worker reads National Highways' big reply only when asked to here (one request each
+  // for incidents and roadworks), so screens never have to; it stores the result for everyone.
+  await Promise.all(["unplanned", "planned"].map((type) =>
+    env.ROADS.fetch(new Request(`https://internal/refresh?type=${type}`, { method: "POST", headers: { Origin: ORIGIN } })).then((r) => r.text()).catch(() => null)));
   const [air, sea, roads, bridges] = await Promise.all([
     safe(getJson(env.AIRCRAFT, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${AIR_RADIUS_NM}`), "aircraft"),
     safe(getJson(env.SHIPS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${SHIP_RADIUS_KM}`), "ships"),

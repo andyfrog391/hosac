@@ -1,4 +1,4 @@
-// HOSAC roads worker (hosac-roads) v0.6
+// Horizon roads worker (hosac-roads) v0.7
 // Unplanned road and lane closures (accidents, breakdowns, emergencies) near you, from the
 // National Highways Road and Lane Closures data service (DATEX II v3.4), free under the Open
 // Government Licence. Covers England's strategic road network: motorways and major A-roads.
@@ -12,10 +12,12 @@
 // GET /health                     →  version, whether the key is set, cache age
 // GET /health?probe=1             →  a live test call (shape of the reply), at most every 2 min
 //
-// National Highways allow 10 calls a minute per key; the national list is cached for 3 minutes
-// and shared by every request, so HOSAC uses at most a handful of calls every 3 minutes.
+// National Highways allow 10 calls a minute per key. Reading their (large) DATEX II reply takes more
+// processing than Cloudflare's free plan allows a normal request, so it's done only by
+// POST /refresh, which the round-the-clock watch (hosac-watch) calls every 2 minutes. The result
+// is kept small in KV (binding ROADS_KV) and every other request just reads that.
 
-const VERSION = "0.6";
+const VERSION = "0.7";
 const API = "https://api.data.nationalhighways.co.uk/roads/v2.0/closures";
 const UA = "HOSAC road incidents display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 const TTL_MS = 3 * 60 * 1000;
@@ -142,6 +144,17 @@ function points(node) {
 
 // Pull the situation records out of the reply, whatever its exact wrapping.
 function extractRecords(data) {
+  // Fast path: National Highways' layout is { D2Payload: { situation: [ { situationRecord: [...] } ] } }.
+  const sits = data && data.D2Payload && data.D2Payload.situation;
+  if (Array.isArray(sits) && sits.length && sits[0] && sits[0].situationRecord) {
+    const out = [];
+    for (const o of sits) {
+      const v = o && o.situationRecord;
+      if (!v) continue;
+      for (const r of Array.isArray(v) ? v : [v]) if (r && typeof r === "object") out.push({ r, sitId: o.idG || o.id || null, situation: o });
+    }
+    return out;
+  }
   const recs = [];
   walk(data, (o, key) => {
     for (const [k, v] of Object.entries(o)) {
@@ -164,31 +177,71 @@ const CAUSE_TEXT = {
 };
 const nice = (s) => String(s || "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 
+// One pass over a record, collecting everything normalise() needs (cheap on CPU).
+const WANT = new Set(["causeType", "detailedCauseType", "roadOrCarriagewayOrLaneManagementType", "laneStatus", "generalPublicComment", "locationDescription",
+  "roadName", "roadNumber", "directionOnLinearSection", "directionBoundOnLinearSection", "carriageway", "directionRelativeOnLinearSection", "direction",
+  "overallStartTime", "overallEndTime", "validityStatus", "situationRecordCreationTime", "situationRecordVersionTime", "severity"]);
+const CLOSED_RE = /roadclosed|carriagewayclosures|carriagewayclosed|roadclosure/i;
+function scan(node) {
+  const got = {}, pts = [];
+  let closed = false;
+  const stack = [node];
+  let guard = 0;
+  while (stack.length && guard++ < 20000) {
+    const o = stack.pop();
+    if (!o || typeof o !== "object") continue;
+    if (Array.isArray(o)) { for (let i = o.length - 1; i >= 0; i--) stack.push(o[i]); continue; }
+    let la = null, lo = null;
+    for (const k in o) {
+      const v = o[k];
+      const b = k.indexOf(":") >= 0 ? bare(k) : k;
+      if (typeof v === "string") {
+        if (b === "posList") {
+          const dim = Number(textOf(o.srsDimension)) || 2;
+          const n = v.trim().split(/[\s,]+/);
+          for (let i = 0; i + 1 < n.length && pts.length < 400; i += dim) {
+            const a = +n[i], c = +n[i + 1];
+            if (a === a && c === c && Math.abs(a) <= 90 && Math.abs(c) <= 180) pts.push([a, c]);
+          }
+          continue;
+        }
+      }
+      if (b === "latitude") la = Number(textOf(v));
+      else if (b === "longitude") lo = Number(textOf(v));
+      if (WANT.has(b)) (got[b] || (got[b] = [])).push(v);
+      if (v && typeof v === "object") stack.push(v);
+    }
+    if (la != null && lo != null && la === la && lo === lo && pts.length < 400) pts.push([la, lo]);
+  }
+  return { got, pts, closed };
+}
+const one = (g, k) => (g[k] ? textOf(g[k][0]) : null);
+const many = (g, k, n) => (g[k] || []).slice(0, n).map(textOf).filter(Boolean);
+
 function normalise({ r: rec, sitId, situation }) {
   // Records arrive wrapped by their type, e.g. { sitRoadOrCarriagewayOrLaneManagement: {...} }.
   let r = rec, typeKey = null;
   const ks = Object.keys(rec);
   if (ks.length === 1 && rec[ks[0]] && typeof rec[ks[0]] === "object" && !Array.isArray(rec[ks[0]])) { typeKey = ks[0]; r = rec[ks[0]]; }
-  const pts = points(r);
+  const { got: g, pts, closed } = scan(r);
   if (!pts.length) return null;
   const typeRaw = (typeKey && typeKey.replace(/^(sit|loc|com)(?=[A-Z])/, "")) || r["@xsi:type"] || r["xsi:type"] || r.type || r["@type"] || Object.keys(r).find((k) => /Management|Closure|Obstruction|Accident/.test(k)) || "";
   // causeType is often just the record type again; the detailed cause says more when present.
   const generic = (x) => !x || /^roadorcarriagewayorlanemanagement$|^other$|^unknown$/i.test(String(x).replace(/[^a-z]/gi, ""));
-  const c1 = textOf(first(r, "causeType")), c2 = textOf(first(r, "detailedCauseType"));
+  const c1 = one(g, "causeType"), c2 = one(g, "detailedCauseType");
   const causeRaw = (!generic(c2) && c2) || (!generic(c1) && c1) || "";
-  const mgmt = findAll(r, "roadOrCarriagewayOrLaneManagementType", 3).map(textOf).filter(Boolean);
-  const laneStatus = findAll(r, "laneStatus", 6).map(textOf).filter(Boolean);
-  const allText = JSON.stringify(r).toLowerCase();
-  const fullClosure = /roadclosed|carriagewayclosures|carriagewayclosed|roadclosure/.test(mgmt.join(" ").toLowerCase() + " " + allText.slice(0, 20000));
-  const comments = findAll(r, "generalPublicComment", 4).map(textOf).filter(Boolean);
-  const where = textOf(first(r, "locationDescription"));
-  const roadName = textOf(first(r, "roadName")) || textOf(first(r, "roadNumber")) || textOf(first(situation, "roadName")) || textOf(first(situation, "roadNumber"));
-  const direction = textOf(first(r, "directionOnLinearSection")) || textOf(first(r, "directionBoundOnLinearSection")) || textOf(first(r, "carriageway")) || textOf(first(r, "directionRelativeOnLinearSection")) || textOf(first(r, "direction"));
-  const start = textOf(first(r, "overallStartTime"));
-  const end = textOf(first(r, "overallEndTime"));
-  const status = textOf(first(r, "validityStatus"));
-  const created = textOf(first(r, "situationRecordCreationTime")) || textOf(first(r, "situationRecordVersionTime"));
-  const severity = textOf(first(r, "severity"));
+  const mgmt = many(g, "roadOrCarriagewayOrLaneManagementType", 3);
+  const laneStatus = many(g, "laneStatus", 6);
+  const fullClosure = closed || CLOSED_RE.test(mgmt.join(" "));
+  const comments = many(g, "generalPublicComment", 4);
+  const where = one(g, "locationDescription");
+  const roadName = one(g, "roadName") || one(g, "roadNumber");
+  const direction = one(g, "directionOnLinearSection") || one(g, "directionBoundOnLinearSection") || one(g, "carriageway") || one(g, "directionRelativeOnLinearSection") || one(g, "direction");
+  const start = one(g, "overallStartTime");
+  const end = one(g, "overallEndTime");
+  const status = one(g, "validityStatus");
+  const created = one(g, "situationRecordCreationTime") || one(g, "situationRecordVersionTime");
+  const severity = one(g, "severity");
   const causeKey = causeRaw.replace(/[^a-z]/gi, "").toLowerCase();
   return {
     id: String(r.idG || r.id || r["@id"] || sitId || `${pts[0][0].toFixed(4)},${pts[0][1].toFixed(4)}`),
@@ -271,14 +324,62 @@ async function loadNational(env, type = "unplanned") {
   return { at: Date.now(), records: [...byId.values()], pages, more };
 }
 
+// Planned works are kept only for the region around home (the national list is large).
+const REGION = [50.6, -4.8, 52.9, -0.6]; // south, west, north, east
+const inRegion = (r) => (r.lat >= REGION[0] && r.lat <= REGION[2] && r.lon >= REGION[1] && r.lon <= REGION[3]) || (r.line && r.line.some((p) => p[0] >= REGION[0] && p[0] <= REGION[2] && p[1] >= REGION[1] && p[1] <= REGION[3]));
+const UNPLANNED_REFRESH_MS = 150 * 1000;
+const KV_KEY = { unplanned: "nat:unplanned", planned: "nat:planned" };
+
+async function kvRead(env, type) {
+  if (!env.ROADS_KV) return null;
+  try { return await env.ROADS_KV.get(KV_KEY[type], "json"); } catch (_) { return null; }
+}
+// Read the stored list (memory first, then KV). Only loads from National Highways itself when
+// nothing has ever been stored (first run), so ordinary requests stay light.
+async function getStored(env, type) {
+  const mem = type === "planned" ? plannedCache : national;
+  const ttl = type === "planned" ? PLANNED_TTL_MS : TTL_MS;
+  if (mem && Date.now() - mem.at < Math.min(ttl, 60 * 1000)) return { ...mem, cache: "HIT" };
+  const kv = await kvRead(env, type);
+  if (kv && kv.at) {
+    if (type === "planned") plannedCache = kv; else national = kv;
+    const age = Date.now() - kv.at;
+    return { ...kv, cache: age < ttl * 2 ? "KV" : "STALE", ...(age > STALE_MAX_MS * 3 ? { warning: `road data ${Math.round(age / 60000)} min old` } : {}) };
+  }
+  if (mem) return { ...mem, cache: "STALE" };
+  // Nothing stored yet: load directly this once.
+  const fresh = await refreshType(env, type);
+  return { ...fresh, cache: "MISS" };
+}
+async function refreshType(env, type) {
+  const loaded = await runShared(inflight, type, () => loadNational(env, type));
+  const value = type === "planned" ? { ...loaded, records: loaded.records.filter(inRegion) } : loaded;
+  if (type === "planned") plannedCache = value; else national = value;
+  if (env.ROADS_KV) await env.ROADS_KV.put(KV_KEY[type], JSON.stringify(value));
+  return value;
+}
+async function refresh(env, only) {
+  const out = {};
+  for (const [type, every] of [["unplanned", UNPLANNED_REFRESH_MS], ["planned", PLANNED_TTL_MS]]) {
+    if (only && only !== type) continue;
+    const kv = await kvRead(env, type);
+    if (kv && kv.at && Date.now() - kv.at < every) { out[type] = `fresh (${Math.round((Date.now() - kv.at) / 1000)} s)`; continue; }
+    try {
+      const v = await refreshType(env, type);
+      out[type] = `refreshed: ${v.records.length} records`;
+    } catch (err) {
+      logFailure(type, err);
+      out[type] = `failed: ${String((err && err.message) || err).slice(0, 120)}`;
+    }
+  }
+  return out;
+}
+
 async function getPlanned(env) {
-  if (plannedCache && Date.now() - plannedCache.at < PLANNED_TTL_MS) return plannedCache;
   try {
-    plannedCache = await runShared(inflight, "planned", () => loadNational(env, "planned"));
-    return plannedCache;
+    return await getStored(env, "planned");
   } catch (err) {
     logFailure("planned", err);
-    if (plannedCache && Date.now() - plannedCache.at < 2 * PLANNED_TTL_MS) return { ...plannedCache, warning: String(err.message || err) };
     return { at: 0, records: [], error: String(err.message || err) };
   }
 }
@@ -336,13 +437,11 @@ async function bridgesStatus(env) {
 }
 
 async function getNational(env) {
-  if (national && Date.now() - national.at < TTL_MS) return { ...national, cache: "HIT" };
   try {
-    national = await runShared(inflight, "national", () => loadNational(env));
-    return { ...national, cache: "MISS" };
+    return await getStored(env, "unplanned");
   } catch (err) {
     logFailure("closures", err);
-    if (national && Date.now() - national.at < STALE_MAX_MS) return { ...national, cache: "STALE", warning: String(err.message || err) };
+    if (national) return { ...national, cache: "STALE", warning: String(err.message || err) };
     throw err;
   }
 }
@@ -388,8 +487,13 @@ export default {
       return json(body, 200, null);
     }
     if (!originOk(origin)) return json({ ok: false, error: "Forbidden: this worker only serves HOSAC" }, 403, null);
-    if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405, origin);
+    if (request.method !== "GET" && !(request.method === "POST" && url.pathname === "/refresh")) return json({ ok: false, error: "GET only" }, 405, origin);
     if (!env.NH_API_KEY) return json({ ok: false, error: "no-key", detail: "Add the NH_API_KEY secret to hosac-roads" }, 503, origin);
+
+    if (url.pathname === "/refresh") {
+      const only = ["unplanned", "planned"].includes(url.searchParams.get("type")) ? url.searchParams.get("type") : null;
+      return json({ ok: true, version: VERSION, refresh: await refresh(env, only) }, 200, origin);
+    }
 
     if (url.pathname === "/bridges") {
       try {

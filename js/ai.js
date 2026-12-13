@@ -1,5 +1,6 @@
 // Horizon AI notes (Gemini, through hosac-watch → hosac-ai). Used sparingly:
 //   - "🔎 What's going on?" on aircraft, ships, road closures and Severn crossings (checks recent news)
+//   - "🔎 Anything reported since?" on replays and the 24-hour log (news published since the event)
 //   - "🔎 About this…" on aircraft and ships (a short note, kept 30 days)
 //   - a morning briefing card, 07:00–11:00, written once a day from Horizon's own data
 // Answers are kept on the Worker, so asking again, or from another screen, costs nothing.
@@ -29,9 +30,10 @@
   }
 
   // ---- Buttons ----------------------------------------------------------------------------
-  // spec: { mode: "event"|"about", kind: "aircraft"|"ship"|"road"|"bridge", id, title, facts: {} }
-  const LABEL = { event: "🔎 What's going on?", about: { aircraft: "🔎 About this aircraft", ship: "🔎 About this ship" } };
-  function label(spec) { return spec.mode === "about" ? LABEL.about[spec.kind] || "🔎 About this" : LABEL.event; }
+  // spec: { mode: "event"|"about"|"after", kind: "aircraft"|"ship"|"road"|"bridge"|"uav"|"weather", id, title, facts: {},
+  //         window: { start, end } (ms; "after" only) }
+  const LABEL = { event: "🔎 What's going on?", after: "🔎 Anything reported since?", about: { aircraft: "🔎 About this aircraft", ship: "🔎 About this ship" } };
+  function label(spec) { return spec.mode === "about" ? LABEL.about[spec.kind] || "🔎 About this" : spec.mode === "after" ? LABEL.after : LABEL.event; }
   function attr(spec) { return esc(JSON.stringify(spec)); }
   function buttonHtml(spec, style) {
     return `<button type="button" class="hz-ai-btn" data-hz-ai="${attr(spec)}" style="${style || ""}">${esc(label(spec))}</button>`;
@@ -79,7 +81,7 @@
   }
   async function ask(spec) {
     const p = openPanel(spec);
-    const j = await call("/ai/explain", { mode: spec.mode, kind: spec.kind, id: spec.id, facts: spec.facts || {} });
+    const j = await call("/ai/explain", { mode: spec.mode, kind: spec.kind, id: spec.id, facts: spec.facts || {}, ...(spec.window ? { window: spec.window } : {}) });
     if (panel !== p) return; // closed meanwhile
     const body = p.querySelector(".hz-ai-body"), foot = p.querySelector(".hz-ai-foot");
     if (!j.ok) { body.textContent = problemText(j); body.classList.add("is-problem"); return; }
@@ -193,5 +195,14 @@
   setInterval(checkBriefing, 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(checkBriefing, 15000); });
 
-  window.HorizonAI = { buttonHtml, linkHtml, attach, ask, checkBriefing, usage: () => call("/ai/usage") };
+  // "Anything reported since?" for something that happened earlier (replays, the 24-hour log).
+  function afterSpec(o) {
+    const start = Number(o.start), end = Number(o.end) || Number(o.start);
+    if (!Number.isFinite(start) || !o.kind) return null;
+    const fmt = (t) => new Date(t).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return { mode: "after", kind: o.kind, id: `${String(o.id || o.title || "x").slice(0, 50)}:${Math.round(start / 60000)}`, title: o.title || "",
+      window: { start, end }, facts: { ...(o.facts || {}), seen: `${fmt(start)} to ${fmt(end)}` } };
+  }
+
+  window.HorizonAI = { buttonHtml, linkHtml, attach, ask, afterSpec, checkBriefing, usage: () => call("/ai/usage") };
 })();

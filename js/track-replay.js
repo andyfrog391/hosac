@@ -1,6 +1,7 @@
 /* HOSAC track replay
  * Full-screen map that plays back a recorded track: UAV sightings and aircraft emergencies.
- *   window.HOSACReplay.open({ title, subtitle, colour, points: [{ t, lat, lon, alt, gs, track }], home: { lat, lon }, radiusKm })
+ *   window.HOSACReplay.open({ title, subtitle, colour, points: [{ t, lat, lon, alt, gs, track }], home: { lat, lon }, radiusKm, ai })
+ *   ai (optional): { kind, id, title, facts } → an "Anything reported since?" button (news since the first sighting)
  * Gaps longer than GAP_MS (the object left and came back) are drawn as separate pieces and
  * skipped quickly during playback.
  */
@@ -40,6 +41,14 @@
     keyHandler = null;
   }
 
+  function afterHtml(o, pts) {
+    if (!o.ai || !window.HorizonAI || !window.HorizonAI.afterSpec) return "";
+    const start = num(o.ai.start) != null ? Number(o.ai.start) : pts.length ? pts[0].t : null;
+    const end = num(o.ai.end) != null ? Number(o.ai.end) : pts.length ? pts[pts.length - 1].t : start;
+    const spec = start != null ? window.HorizonAI.afterSpec({ ...o.ai, start, end }) : null;
+    return spec ? `<div style="margin-left:auto;">${window.HorizonAI.buttonHtml(spec, BTN)}</div>` : "";
+  }
+
   function open(opts) {
     close();
     if (typeof L === "undefined") return;
@@ -65,6 +74,7 @@
           <div style="font-size:15px;font-weight:800;color:#f8fafc;">${esc(o.title || "Track replay")}</div>
           ${o.subtitle ? `<div style="font-size:12px;color:#94a3b8;">${esc(o.subtitle)}</div>` : ""}
         </div>
+        ${afterHtml(o, pts)}
       </div>
       <div style="position:relative;flex:1 1 auto;min-height:0;">
         <div data-rp="map" style="position:absolute;inset:0;"></div>

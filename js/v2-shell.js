@@ -692,7 +692,9 @@
       colour: "#a855f7",
       points: (item.points || []).map((p) => ({ t: p[0], lat: p[1], lon: p[2], alt: p[3], gs: p[4], track: p[5] })),
       home: item.home || (Number.isFinite(Number(loc.lat)) ? { lat: Number(loc.lat), lon: Number(loc.lon) } : null),
-      radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null
+      radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null,
+      ai: { kind: "uav", id: item.hex || item.id, title: item.callsign || item.id, start: item.firstSeen, end: item.lastSeen,
+        facts: { what: "drone (UAV)", callsign: item.callsign, type: item.type, hex: item.hex } }
     });
   }
 
@@ -709,7 +711,10 @@
       colour: "#ef4444",
       points: (inc.points || []).map((p) => ({ t: Date.parse(p.timestamp), lat: p.lat, lon: p.lon, alt: p.alt, gs: p.speed, track: p.heading, sq: p.squawk })),
       home: Number.isFinite(Number(loc.lat)) ? { lat: Number(loc.lat), lon: Number(loc.lon) } : null,
-      radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null
+      radiusKm: Number(window.aircraftTrackingRadiusKm || (window.HOSAC_V2 && window.HOSAC_V2.aircraftTrackingRadiusKm)) || null,
+      ai: { kind: "aircraft", id: inc.hex || inc.callsign || inc.id, title: inc.callsign || inc.hex || "Aircraft",
+        start: inc.firstSeen ? Date.parse(inc.firstSeen) || Number(inc.firstSeen) : null, end: inc.lastSeen ? Date.parse(inc.lastSeen) || Number(inc.lastSeen) : null,
+        facts: { callsign: inc.callsign, hex: inc.hex, emergency: inc.squawkLabel || inc.squawk, squawk: inc.squawk, type: inc.type || inc.aircraftType, operator: inc.operator } }
     });
   }
 

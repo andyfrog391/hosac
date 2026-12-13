@@ -338,6 +338,17 @@
   }
   const hasPassphrase = () => { try { return Boolean(localStorage.getItem(HORIZON_KEY_STORE)); } catch (_) { return false; } };
 
+  // "Anything reported since?": news published after this entry started (Gemini, via the watch).
+  const AFTER_KIND = { air: "aircraft", sea: "ship", road: "road", bridge: "bridge", weather: "weather" };
+  function afterButton(e) {
+    if (!window.HorizonAI || !window.HorizonAI.afterSpec || !AFTER_KIND[e.kind]) return "";
+    const spec = window.HorizonAI.afterSpec({
+      kind: AFTER_KIND[e.kind], id: e.lid, start: e.start, end: e.last, title: `${e.name} · ${e.label}`,
+      facts: { name: e.name, what: e.label, detail: e.detail, ...(e.kind === "road" ? { road: e.name } : {}), ended: e.ended ? "yes" : "still going" }
+    });
+    return spec ? window.HorizonAI.buttonHtml(spec, `${BTN}padding:4px 9px;`).replace("🔎 Anything reported since?", "🔎 Reported?") : "";
+  }
+
   function logSectionHtml() {
     const list = shownActivity();
     const fromServer = list === serverLog;
@@ -350,6 +361,7 @@
           <span style="display:block;color:#94a3b8;font-size:12px;">${hhmm(e.start)}–${live ? "now" : hhmm(e.last)} (${dur(e.last - e.start)})${live ? ` · <span style="color:#fb923c;">ongoing</span>` : ""}${e.track.length > 1 ? ` · ${e.track.length} track points` : ""}</span>
         </button>
         ${e.track.length > 1 ? `<button type="button" data-emg-replay="${i}" style="${BTN}padding:4px 9px;">▶ Replay</button>` : ""}
+        ${afterButton(e)}
       </div>`;
     }).join("");
     return `<h3 style="margin:14px 0 4px;font-size:13px;letter-spacing:0.04em;color:#f8fafc;">📼 Last 24 hours <span style="color:#94a3b8;font-weight:600;">(${list.length})</span>

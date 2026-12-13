@@ -1,8 +1,12 @@
-// Horizon AI notes (Worker "hosac-ai") v0.2
+// Horizon AI notes (Worker "hosac-ai") v0.3
 // Gemini, used sparingly, for three things on the dashboard:
 //   POST /explain  { mode: "event", kind, id, facts }  →  "What's going on?" (looks up recent news
 //                  headlines on Bing News plus BBC / Gloucestershire Live local feeds, and Gemini says
 //                  which, if any, explain it; kept 30 minutes)
+//   POST /explain  { mode: "after", kind, id, facts, window: { start, end } }  →  "Anything reported
+//                  since?" from a replay: news published since the event started (up to 7 days
+//                  ago), and whether any of it is about this event (kept 3 hours, so asking again
+//                  later picks up new reports)
 //   POST /explain  { mode: "about", kind, id, facts }  →  a short note on an aircraft type or a ship
 //                  (kept 30 days)
 //   POST /briefing { date, data }                       →  the morning briefing card, written from
@@ -17,7 +21,7 @@
 //   GEMINI_MODEL / GEMINI_NOTE_MODEL  (optional text) to change the models below
 // Binding: AI_KV (KV namespace "hosac-ai-cache") for answers and the usage counters.
 
-const VERSION = "0.2";
+const VERSION = "0.3";
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 // Free-tier models (Google AI Studio). On the free tier these can't search the web themselves, so
 // "What's going on?" fetches news headlines first and hands them to Gemini.
@@ -27,6 +31,8 @@ const FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
 const DAY_CAP = 20;
 const MONTH_CAP = 300;
 const EVENT_TTL_S = 30 * 60;
+const AFTER_TTL_S = 3 * 3600;
+const AFTER_MAX_AGE_MS = 7 * 86400e3;
 const ABOUT_TTL_S = 30 * 24 * 3600;
 const BRIEF_TTL_S = 36 * 3600;
 const TIMEOUT_MS = 25000;
@@ -82,7 +88,8 @@ const LOCAL_FEEDS = [
   ["Gloucestershire Live", "https://www.gloucestershirelive.co.uk/?service=rss"]
 ];
 const bingUrl = (q) => `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=en-GB&cc=GB&qft=sortbydate%3d%221%22`;
-async function newsSearch(url, sourceName, max = 8) {
+// Headlines published from `since` (ms) to now; default the last 2 days.
+async function newsSearch(url, sourceName, max = 8, since = Date.now() - 48 * 3600e3) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 8000);
   try {
@@ -104,21 +111,22 @@ async function newsSearch(url, sourceName, max = 8) {
       items.push({ title: title.slice(0, 200), source, when: tag(b, "pubDate"), link });
       if (items.length >= max) break;
     }
-    // Last 2 days only.
-    return items.filter((n) => { const t = Date.parse(n.when); return !Number.isFinite(t) || Date.now() - t < 48 * 3600e3; });
+    return items.filter((n) => { const t = Date.parse(n.when); return !Number.isFinite(t) || (t >= since && t <= Date.now() + 3600e3); });
   } catch (_) { return []; } finally { clearTimeout(t); }
 }
 const AREA = 'Lydney OR "Forest of Dean" OR Chepstow OR Gloucestershire OR Severn';
 function newsQueries(kind, f) {
   const role = String(f.role || f.what || "").toLowerCase();
   if (kind === "aircraft") {
-    if (/police/.test(role)) return [`police helicopter ${AREA}`, `police search ${AREA}`];
+    if (/police/.test(role)) return [`police helicopter ${AREA}`, `police search OR missing ${AREA}`];
     if (/amb/.test(role)) return [`air ambulance ${AREA}`, `crash ${AREA}`];
     if (/sar|rescue/.test(role)) return [`coastguard helicopter ${AREA}`, `rescue ${AREA}`];
     return [`${[f.callsign, f.operator].filter(Boolean).join(" ")} emergency`, `plane emergency diverted ${AREA}`];
   }
   if (kind === "ship") return [`lifeboat OR RNLI OR coastguard Severn OR "Bristol Channel"`, f.name ? `"${String(f.name).slice(0, 40)}"` : ""].filter(Boolean);
   if (kind === "bridge") return [`"Severn Bridge" OR "Prince of Wales Bridge" OR M48 closed`];
+  if (kind === "uav") return [`drone ${AREA}`, `drone police OR airport OR sighting Gloucestershire OR Bristol OR Cardiff`];
+  if (kind === "weather") return [`Met Office warning Gloucestershire OR "Forest of Dean"`, `flooding OR storm OR snow ${AREA}`];
   const road = String(f.road || "").trim();
   return [`${road ? `${road} ` : ""}closed OR crash OR closure ${AREA}`];
 }
@@ -182,14 +190,24 @@ async function cachedAsk(env, key, ttl, ask) {
   return { ...value, cached: false };
 }
 
-function explainPrompt(mode, kind, f, news) {
+const ukWhen = (ms) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
+
+function explainPrompt(mode, kind, f, news, win) {
   const u = ukParts();
   const when = `Now: ${u.date} ${u.clock} UK time.`;
   if (mode === "about") {
     const what = kind === "ship" ? "this ship" : "this aircraft";
     return `${when}\nTell me about ${what} in at most 3 short sentences (under 70 words): what it is and what it's used for, who operates it, and anything notable about the type or vessel. Only what you're confident of.\nDashboard data:\n${factsText(f)}`;
   }
-  const what = { aircraft: "this aircraft", ship: "this vessel", road: "this road closure", bridge: "this Severn crossing closure" }[kind] || "this";
+  const what = { aircraft: "this aircraft", ship: "this vessel", road: "this road closure", bridge: "this Severn crossing closure", uav: "this drone", weather: "this weather warning" }[kind] || "this";
+  if (mode === "after") {
+    const list = news.length ? news.map((n, i) => `[${i + 1}] ${n.title} (${n.source || "news"}, ${n.when})`).join("\n") : "(no headlines found)";
+    return `${when}\nThis was seen near Lydney / the Severn estuary from ${ukWhen(win.start)} to ${ukWhen(win.end)} UK time. Has anything been reported about it since?\n` +
+      `What it was (${what}):\n${factsText(f)}\n\nNews headlines published since then (most will be unrelated):\n${list}\n\n` +
+      "Using only headlines that clearly match (same place, road, vessel or aircraft, and a time that fits), say what was reported, in at most 3 short sentences (under 70 words). " +
+      'If none clearly match, start with "Nothing reported about it so far." and add one sentence on what this kind of activity usually means. ' +
+      "On the last line write SOURCES: and the numbers of the headlines you used (e.g. SOURCES: 1,3), or SOURCES: none.";
+  }
   const list = news.length ? news.map((n, i) => `[${i + 1}] ${n.title} (${n.source || "news"}, ${n.when})`).join("\n") : "(no headlines found)";
   return `${when}\nWhat's going on with ${what}, near Lydney / the Severn estuary?\nDashboard data:\n${factsText(f)}\n\nRecent news headlines (they may well be unrelated):\n${list}\n\n` +
     "Using only headlines that clearly match (same place, road, vessel or aircraft and the right time), reply in at most 3 short sentences (under 70 words). " +
@@ -216,25 +234,35 @@ export default {
       const body = await request.json().catch(() => ({}));
 
       if (url.pathname === "/explain") {
-        const mode = body.mode === "about" ? "about" : "event";
-        const kind = ["aircraft", "ship", "road", "bridge"].includes(body.kind) ? body.kind : null;
+        const mode = ["about", "after"].includes(body.mode) ? body.mode : "event";
+        const kind = ["aircraft", "ship", "road", "bridge", "uav", "weather"].includes(body.kind) ? body.kind : null;
         const id = cleanId(body.id);
         if (!kind || !id) return json({ ok: false, error: "kind and id required" }, 400);
         const facts = cleanFacts(body.facts);
-        const key = `${mode === "about" ? "ab" : "ex"}:${kind}:${id.toLowerCase()}`;
-        const r = await cachedAsk(env, key, mode === "about" ? ABOUT_TTL_S : EVENT_TTL_S, async () => {
+        // "after": the event's time window, which decides how far back the news may go.
+        let win = null;
+        if (mode === "after") {
+          const st = Number(body.window && body.window.start), en = Number(body.window && body.window.end);
+          if (!Number.isFinite(st) || st > Date.now() || Date.now() - st > 30 * 86400e3) return json({ ok: false, error: "window", detail: "The event's time is missing." }, 400);
+          win = { start: st, end: Number.isFinite(en) && en >= st ? Math.min(en, Date.now()) : st };
+        }
+        const key = `${{ about: "ab", after: "af", event: "ex" }[mode]}:${kind}:${id.toLowerCase()}`;
+        const ttl = { about: ABOUT_TTL_S, after: AFTER_TTL_S, event: EVENT_TTL_S }[mode];
+        const r = await cachedAsk(env, key, ttl, async () => {
           let news = [];
-          if (mode === "event") {
+          if (mode !== "about") {
+            // News from an hour before the event started (reports can be timed a little early), at most 7 days back.
+            const since = win ? Math.max(win.start - 3600e3, Date.now() - AFTER_MAX_AGE_MS) : undefined;
             const seen = new Set();
             const lists = await Promise.all([
-              ...newsQueries(kind, facts).slice(0, 2).map((q) => newsSearch(bingUrl(q), "", 6)),
-              ...LOCAL_FEEDS.map(([name, u]) => newsSearch(u, name, 8))
+              ...newsQueries(kind, facts).slice(0, 2).map((q) => newsSearch(bingUrl(q), "", win ? 10 : 6, since)),
+              ...LOCAL_FEEDS.map(([name, u]) => newsSearch(u, name, win ? 30 : 8, since))
             ]);
             for (const n of lists.flat()) if (!seen.has(n.title)) { seen.add(n.title); news.push(n); }
-            news = news.slice(0, 20);
+            news = news.slice(0, win ? 30 : 20);
           }
-          const g = await gemini(env, { model: env.GEMINI_NOTE_MODEL || DEFAULT_NOTE_MODEL, prompt: explainPrompt(mode, kind, facts, news), search: false });
-          if (mode !== "event") return g;
+          const g = await gemini(env, { model: env.GEMINI_NOTE_MODEL || DEFAULT_NOTE_MODEL, prompt: explainPrompt(mode, kind, facts, news, win), search: false });
+          if (mode === "about") return g;
           // Keep only the headlines Gemini says it used.
           const m = /SOURCES:\s*([\d,\s]+|none)\s*$/i.exec(g.text);
           const used = m && !/none/i.test(m[1]) ? m[1].split(/[,\s]+/).map(Number).filter((n) => n >= 1 && n <= news.length) : [];

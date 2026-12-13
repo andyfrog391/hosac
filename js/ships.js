@@ -4,7 +4,8 @@
    - List of ships by distance, filters, radius.
    - Alerts: AIS distress beacons (AIS-SART / MOB / EPIRB) and rescue vessels underway nearby,
      and a tracked ship coming close. Health card "Ships (AIS)".
-   - VesselFinder's world map stays available for ships far away. */
+   - VesselFinder's world map stays available for ships far away.
+   - "🧭 Bridge view": the 3D view from the ship's bridge (aircraft-view.js in ship mode). */
 (() => {
   "use strict";
 
@@ -46,6 +47,7 @@
   let listOpen = false;
   let onWorld = null;
   let fitted = false;
+  let bridge = null;       // the "Bridge view" overlay: { mmsi, el }
 
   // ---------- helpers ----------
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -195,6 +197,10 @@
       fh(j.warning ? "cached" : "live", `${ships.length} ships within ${prefs.r} km · ${mv} moving${j.warning ? " · Open Waters slow, showing last good list" : ""}`);
       if (prefs.tracked && !byMmsi.has(prefs.tracked.mmsi)) await lookupTrackedFar();
       else trackedFar = null;
+      if (bridge && window.HOSAC_AircraftView) {
+        const v = shipForView(bridge.mmsi);
+        if (v) window.HOSAC_AircraftView.update(v, !byMmsi.has(bridge.mmsi));
+      }
     } catch (err) {
       lastError = String((err && err.message) || err);
       fh(ships.length ? "cached" : "offline", `Worker: ${lastError === "no-token" ? "Open Waters token not set" : lastError}`);
@@ -597,6 +603,50 @@
     if (sideCard) { sideCard.remove(); sideCard = null; }
   }
 
+  // ---- Bridge view: the 3D view from the ship's bridge (aircraft-view.js in ship mode) ----
+  function shipForView(mmsi) {
+    const base = byMmsi.get(mmsi) || (trackedFar && trackedFar.ship && trackedFar.ship.mmsi === mmsi ? trackedFar.ship : null);
+    if (!base || base.lat == null) return null;
+    const d = details.get(mmsi);
+    const extra = d && d.data ? shipFromDetails(mmsi, d.data) : null;
+    const v = Object.assign({}, base);
+    if (extra) for (const k of ["len", "beam", "type", "name", "draught"]) if (v[k] == null && extra[k] != null) v[k] = extra[k];
+    return {
+      hex: `ship${mmsi}`, lat: v.lat, lon: v.lon, sog: v.sog, cog: v.cog, hdg: v.hdg,
+      seen_pos: v.seen ? Math.max(0, (Date.now() - v.seen) / 1000) : 0,
+      _vessel: { cat: catOf(v), len: v.len, beam: v.beam, nav: v.nav, type: v.type, name: title(v) }
+    };
+  }
+  function closeBridge() {
+    if (!bridge) return;
+    if (window.HOSAC_AircraftView) window.HOSAC_AircraftView.close();
+    bridge.el.remove();
+    document.removeEventListener("keydown", bridgeKey);
+    bridge = null;
+  }
+  function bridgeKey(e) { if (e.key === "Escape") closeBridge(); }
+  async function openBridge(mmsi) {
+    closeBridge();
+    if (!window.HOSAC_AircraftView) return;
+    if (!details.has(mmsi)) { try { await getDetails(mmsi); } catch (_) {} } // length and type decide the bridge
+    const v = shipForView(mmsi);
+    if (!v) return;
+    const s = byMmsi.get(mmsi) || {};
+    const el = document.createElement("div");
+    el.style.cssText = "position:fixed;inset:0;z-index:3000;background:#020617;display:flex;flex-direction:column;color:#e2e8f0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
+    el.innerHTML = `<div style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #1e293b;">
+        <button type="button" data-bclose="1" style="${BTN}font-size:13px;padding:6px 12px;">← Back</button>
+        <div style="min-width:0;"><div style="font-size:15px;font-weight:800;color:#f8fafc;">🧭 ${esc(title(s.mmsi ? s : { mmsi }))}</div>
+        <div style="font-size:12px;color:#94a3b8;">${esc(CATS[catOf(s)].label)} · view from the bridge · positions from Open Waters AIS, moved on between reports</div></div>
+      </div>
+      <div data-bview="1" style="position:relative;flex:1 1 auto;min-height:0;"></div>`;
+    document.body.appendChild(el);
+    el.querySelector("[data-bclose]").addEventListener("click", closeBridge);
+    document.addEventListener("keydown", bridgeKey);
+    bridge = { mmsi, el };
+    window.HOSAC_AircraftView.open(el.querySelector("[data-bview]"), v);
+  }
+
   function paintCard() {
     const mapCard = root.querySelector("#ships-card");
     if (!mapCard) return;
@@ -643,6 +693,7 @@
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
         ${isTr ? `<button type="button" data-sstop="1" style="${BTN}${BTN_ON}">🎯 Tracking</button>` : `<button type="button" data-strack="${esc(s.mmsi)}" style="${BTN}">🎯 Track</button>`}
         ${isSaved ? "" : `<button type="button" data-ssave="${esc(s.mmsi)}" style="${BTN}">☆ Save</button>`}
+        ${!bk && window.HOSAC_AircraftView ? `<button type="button" data-sbridge="${esc(s.mmsi)}" style="${BTN}">🧭 Bridge view</button>` : ""}
         ${window.HorizonAI ? window.HorizonAI.buttonHtml((() => {
           const cat = catOf(s);
           const facts = { name: s.name, type: c.label, beacon: bk, flag: s.flag, status: moving(s) ? `under way ${s.sog.toFixed(1)} kn` : (navText(s) || "stopped"), destination: s.dest, sizeM: s.len ? `${Math.round(s.len)} x ${s.beam ? Math.round(s.beam) : "?"}` : "", imo: s.imo, mmsi: s.mmsi, callsign: s.callsign, distanceKm: km.toFixed(1), position: `${Number(s.lat).toFixed(3)}, ${Number(s.lon).toFixed(3)}` };
@@ -702,9 +753,10 @@
   }
 
   function onClick(e) {
-    const b = e.target.closest("button[data-sfilter],button[data-smoving],button[data-sradius],button[data-slist],button[data-sworld],button[data-sselect],button[data-sclose],button[data-strack],button[data-sstop],button[data-ssave],button[data-sunsave]");
+    const b = e.target.closest("button[data-sfilter],button[data-smoving],button[data-sradius],button[data-slist],button[data-sworld],button[data-sselect],button[data-sclose],button[data-strack],button[data-sstop],button[data-ssave],button[data-sunsave],button[data-sbridge]");
     if (!b) return;
     const d = b.dataset;
+    if (d.sbridge) { openBridge(d.sbridge); return; }
     if (d.sfilter) prefs.filter = d.sfilter;
     else if (d.smoving) prefs.moving = !prefs.moving;
     else if (d.sradius) { prefs.r = Number(d.sradius); fitted = false; savePrefs(); poll(); }
@@ -727,7 +779,7 @@
     paint();
   }
 
-  window.HOSACShips = { render, stop, refresh: poll, alertEvents, ships: () => ships, classify: (s) => ({ cat: catOf(s), label: CATS[catOf(s)].label, beacon: beaconKind(s) }), status: () => ({ count: ships.length, fetchedAt, lastError }), WORKER_URL };
+  window.HOSACShips = { render, stop, refresh: poll, openBridge, closeBridge, alertEvents, ships: () => ships, classify: (s) => ({ cat: catOf(s), label: CATS[catOf(s)].label, beacon: beaconKind(s) }), status: () => ({ count: ships.length, fetchedAt, lastError }), WORKER_URL };
   window.addEventListener("hosac:refresh-all", () => poll());
   window.addEventListener("hosac:location-updated", () => setTimeout(poll, 3000));
   setTimeout(poll, 5000);

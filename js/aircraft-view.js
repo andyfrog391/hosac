@@ -17,6 +17,12 @@
  * dark the cockpit dims but the screens stay lit.
  * In turns, the side views tip down or up with the bank, as they would from a real side window.
  *
+ * Ships (ships.js "Bridge view"): pass an object with _vessel: { cat, len, nav, ... } and the view
+ * sits on the bridge instead: eye height from the ship's size, pointing along the bow (heading) while
+ * moving along its course over the ground, Forward / Left / Right / Aft, a gentle roll and pitch
+ * that grows with the wind and shrinks with the ship's size, and the bridge's own frame.
+ * Below-sea-level terrain (the sea bed) is flattened to sea level, so the sea is a flat surface.
+ *
  * Used by aircraft.js:  HOSAC_AircraftView.open(container, ac) · .update(ac, signalLost) · .close()
  */
 (function () {
@@ -37,13 +43,22 @@
   const MIN_CLEARANCE_M = 25;     // keep the camera at least this far above the ground
 
   // Pitch is MapLibre's: 0 = straight down, 90 = level with the horizon.
-  const VIEWS = {
+  const VIEWS_AIR = {
     forward: { label: "Forward", yaw: 0, pitch: 80, fov: 62, bank: true },
     left: { label: "Left", yaw: -90, pitch: 74, fov: 55, bank: false },
     right: { label: "Right", yaw: 90, pitch: 74, fov: 55, bank: false },
     down: { label: "Down", yaw: 0, pitch: 0, fov: 60, bank: false }
   };
+  const VIEWS_SHIP = {
+    forward: { label: "Forward", yaw: 0, pitch: 87, fov: 55, bank: true },
+    left: { label: "Left", yaw: -90, pitch: 87, fov: 52, bank: false },
+    right: { label: "Right", yaw: 90, pitch: 87, fov: 52, bank: false },
+    aft: { label: "Aft", yaw: 180, pitch: 87, fov: 55, bank: false }
+  };
+  let VIEWS = VIEWS_AIR;
+  let vesselMode = false;
   const VIEW_KEY = "hosac_ac_view_v1";
+  const SHIP_VIEW_KEY = "hosac_ship_view_v1";
   const COCKPIT_KEY = "hosac_ac_cockpit_v1";
 
   let libPromise = null;
@@ -67,6 +82,7 @@
   let blendFrom = null;     // { lat, lon, altM, track, t } where the camera was when the fix arrived
   let lastTrackSample = null; // { track, t } for turn-rate
   let bankDeg = 0;
+  let rotDeg = 0;           // ships: rate of turn, degrees a minute
   let signalLost = false;
 
   // Your location (from HOSAC's location / GPS), shown as a marker in the view
@@ -79,6 +95,35 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const norm360 = (d) => ((d % 360) + 360) % 360;
   const angDiff = (a, b) => ((b - a + 540) % 360) - 180; // shortest signed a -> b
+
+  // Height of the bridge (eye level) above the water, from the ship's type and length.
+  function bridgeHeightM(v) {
+    const len = Number(v && v.len) || 0, cat = v && v.cat;
+    if (cat === "leisure") return len > 25 ? 4 : 2.2;
+    if (cat === "sar") return 3.6;
+    if (cat === "beacon") return 1.2;
+    if (["tug", "pilot", "fishing", "work", "service", "law"].includes(cat)) return len ? clamp(2.5 + len * 0.12, 3.5, 12) : 5;
+    if (cat === "hsc") return len ? clamp(len * 0.15, 5, 12) : 7;
+    if (!len) return cat === "passenger" || cat === "cargo" || cat === "tanker" ? 18 : 8;
+    return clamp(3 + len * (cat === "passenger" ? 0.16 : 0.13), 5, 45);
+  }
+  // Roll and pitch at sea: bigger for small boats, scaled by today's wind; tiny when moored.
+  function seaMotion(now) {
+    const v = fix && fix.vessel;
+    if (!v) return { roll: 0, pitch: 0 };
+    const len = Number(v.len) || (v.cat === "cargo" || v.cat === "tanker" ? 150 : 25);
+    let amp = len < 15 ? 3.2 : len < 40 ? 2 : len < 120 ? 0.9 : len < 250 ? 0.45 : 0.25;
+    const w = window.latestWeatherData && window.latestWeatherData.current;
+    const wind = Number(w && w.wind_speed_10m);
+    amp *= Number.isFinite(wind) ? clamp(wind / 15, 0.35, 1.6) : 0.8;
+    if (Number(v.nav) === 5 || Number(v.nav) === 1) amp *= 0.3; // moored or at anchor
+    const period = clamp(4 + Math.sqrt(len) * 0.9, 5, 18);       // seconds per roll
+    const t = now / 1000;
+    return {
+      roll: amp * Math.sin(t * 2 * Math.PI / period) + amp * 0.25 * Math.sin(t * 2 * Math.PI / (period * 0.37) + 1.3),
+      pitch: amp * 0.35 * Math.sin(t * 2 * Math.PI / (period * 0.71) + 0.6)
+    };
+  }
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   function movePoint(lat, lon, bearingDeg, distM) {
@@ -202,16 +247,16 @@
       <div class="acv-cockpit-live"></div>
       <div class="acv-cockpit-front"></div>
       <div class="acv-reticle"></div>
-      <div class="acv-msg">Loading view from the aircraft…</div>
+      <div class="acv-msg">${vesselMode ? "Loading the view from the bridge…" : "Loading view from the aircraft…"}</div>
       <div class="acv-views" role="group" aria-label="View direction">
         ${Object.entries(VIEWS).map(([k, v]) => `<button type="button" data-acv-view="${k}">${esc(v.label)}</button>`).join("")}
-        <button type="button" class="acv-cp" data-acv-cockpit aria-pressed="true" title="Show the inside of the aircraft">Cockpit</button>
+        <button type="button" class="acv-cp" data-acv-cockpit aria-pressed="true" title="${vesselMode ? "Show the bridge" : "Show the inside of the aircraft"}">${vesselMode ? "Bridge" : "Cockpit"}</button>
       </div>
       <div class="acv-lost">SIGNAL LOST — position estimated</div>
       <div class="acv-edge"><span class="arr"></span><span class="txt">You</span></div>
       <div class="acv-hud">
-        <div><small>ALT</small><span data-acv="alt">—</span></div>
-        <div><small>GS</small><span data-acv="gs">—</span></div>
+        <div><small>${vesselMode ? "SPEED" : "ALT"}</small><span data-acv="alt">—</span></div>
+        <div><small>${vesselMode ? "COURSE" : "GS"}</small><span data-acv="gs">—</span></div>
         <div><small>HDG</small><span data-acv="hdg">—</span></div>
         <div data-acv-typebox style="display:none"><small>TYPE</small><span data-acv="type">—</span></div>
       </div>`;
@@ -244,11 +289,11 @@
     const box = root.querySelector(".acv-cockpit");
     if (!box) return;
     const w = root.clientWidth, h = root.clientHeight;
-    const want = cockpitOn && cockpit && window.HOSAC_Cockpit && w > 50 && h > 50 ? `${cockpit.kind}|${viewName}|${w}|${h}` : "";
+    const want = cockpitOn && cockpit && cockpit.kind && window.HOSAC_Cockpit && w > 50 && h > 50 ? `${cockpit.kind}|${cockpit.sub || ""}|${viewName}|${w}|${h}` : "";
     if (want === cockpitDrawn) return;
     cockpitDrawn = want;
     let out = { frame: "", live: "", front: "" };
-    if (want) { try { out = window.HOSAC_Cockpit.svg(cockpit.kind, viewName, w, h); } catch (err) { console.warn("aircraft view: cockpit", err); } }
+    if (want) { try { out = window.HOSAC_Cockpit.svg(cockpit.kind, viewName, w, h, cockpit.sub); } catch (err) { console.warn("aircraft view: cockpit", err); } }
     box.innerHTML = out.frame || "";
     const lv = root.querySelector(".acv-cockpit-live");
     if (lv) lv.innerHTML = out.live || "";
@@ -267,14 +312,16 @@
       pitch = clamp(pitch, -15, 20);
     }
     try {
-      window.HOSAC_Cockpit.live(lv, { alt: fix.altFt, gs: fix.gsKt, hdg: fix.track, vs: fix.vs, bank: bankDeg, pitch, onGround: fix.onGround });
+      window.HOSAC_Cockpit.live(lv, fix.vessel
+        ? { gs: fix.gsKt, hdg: fix.track, cog: fix.course, rot: rotDeg, bank: 0, pitch: 0 }
+        : { alt: fix.altFt, gs: fix.gsKt, hdg: fix.track, vs: fix.vs, bank: bankDeg, pitch, onGround: fix.onGround });
     } catch (err) { console.warn("aircraft view: cockpit instruments", err); }
   }
 
   function setCockpitType(ac) {
     const next = window.HOSAC_Cockpit ? window.HOSAC_Cockpit.classify(ac) : null;
     if (!next) return;
-    if (cockpit && cockpit.kind === next.kind && cockpit.label === next.label) return;
+    if (cockpit && cockpit.kind === next.kind && cockpit.sub === next.sub && cockpit.label === next.label) return;
     cockpit = next;
     const box = root && root.querySelector("[data-acv-typebox]");
     const t = root && root.querySelector('[data-acv="type"]');
@@ -296,7 +343,7 @@
     if (!VIEWS[name]) return;
     viewName = name;
     lookYaw = 0; lookPitch = 0;
-    try { localStorage.setItem(VIEW_KEY, name); } catch (_) {}
+    try { localStorage.setItem(vesselMode ? SHIP_VIEW_KEY : VIEW_KEY, name); } catch (_) {}
     syncViewButtons();
     drawCockpit();
     if (map) map.setVerticalFieldOfView(VIEWS[name].fov);
@@ -332,9 +379,34 @@
   }
 
   // ---------- map ----------
+  // The terrain tiles include the sea bed (below 0 m), which makes the sea dip away like a bowl when
+  // seen from low down. This tile loader flattens anything below sea level to 0 m.
+  let demProtocolOk = false;
+  function registerSeaLevelDem(maplibregl) {
+    if (demProtocolOk || !maplibregl.addProtocol || typeof createImageBitmap !== "function") return;
+    try {
+      maplibregl.addProtocol("hzsea", async (params, abortController) => {
+        const res = await fetch(params.url.replace("hzsea://", "https://"), { signal: abortController.signal });
+        if (!res.ok) throw new Error(`terrain tile ${res.status}`);
+        const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+        const c = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement("canvas"), { width: bmp.width, height: bmp.height });
+        const ctx = c.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(bmp, 0, 0);
+        const img = ctx.getImageData(0, 0, bmp.width, bmp.height), d = img.data;
+        // Terrarium: height = R * 256 + G + B / 256 - 32768. Below 32768 (R < 128) is below sea level.
+        for (let i = 0; i < d.length; i += 4) if (d[i] < 128) { d[i] = 128; d[i + 1] = 0; d[i + 2] = 0; }
+        ctx.putImageData(img, 0, 0);
+        const blob = c.convertToBlob ? await c.convertToBlob({ type: "image/png" }) : await new Promise((r) => c.toBlob(r, "image/png"));
+        return { data: await blob.arrayBuffer() };
+      });
+      demProtocolOk = true;
+    } catch (err) { console.warn("aircraft view: sea-level terrain", err); }
+  }
+
   async function ensureMap(lat, lon) {
     if (map) return map;
     const maplibregl = await loadLib();
+    registerSeaLevelDem(maplibregl);
     const el = root.querySelector(".acv-map");
     map = new maplibregl.Map({
       container: el,
@@ -353,7 +425,7 @@
         version: 8,
         sources: {
           imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: 256, maxzoom: 19, attribution: IMAGERY_CREDIT },
-          terrain: { type: "raster-dem", tiles: [TERRAIN_TILES], tileSize: 256, maxzoom: 14, encoding: "terrarium", attribution: TERRAIN_CREDIT }
+          terrain: { type: "raster-dem", tiles: [demProtocolOk ? TERRAIN_TILES.replace("https://", "hzsea://") : TERRAIN_TILES], tileSize: 256, maxzoom: 14, encoding: "terrarium", attribution: TERRAIN_CREDIT }
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#1e293b" } },
@@ -385,6 +457,22 @@
   function readAc(ac) {
     const lat = Number(ac && ac.lat), lon = Number(ac && ac.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (ac._vessel) {
+      const v = ac._vessel;
+      const sog = Number(ac.sog), hdg = Number(ac.hdg), cog = Number(ac.cog);
+      const okA = (a) => Number.isFinite(a) && a >= 0 && a < 360;
+      const moving = Number.isFinite(sog) && sog >= 0.5;
+      const seen = Number(ac.seen_pos);
+      return {
+        lat, lon, onGround: false, vessel: v,
+        altM: bridgeHeightM(v), altFt: null, vs: 0,
+        gsMs: moving ? sog * KT_TO_MS : 0, gsKt: Number.isFinite(sog) ? sog : null,
+        // The camera points along the bow; the ship moves along its course over the ground.
+        track: okA(hdg) ? hdg : okA(cog) ? cog : null,
+        course: okA(cog) ? cog : okA(hdg) ? hdg : null,
+        t: performance.now() - (Number.isFinite(seen) ? clamp(seen, 0, 120) * 1000 : 0)
+      };
+    }
     const onGround = ac.alt_baro === "ground";
     let altFt = Number(ac.alt_geom);
     if (!Number.isFinite(altFt)) altFt = Number(ac.alt_baro);
@@ -407,9 +495,10 @@
   // Where the aircraft is now, moved on from the last fix along its track.
   function predicted(now) {
     if (!fix) return null;
-    const dt = clamp((now - fix.t) / 1000, 0, MAX_EXTRAPOLATE_S);
+    const dt = clamp((now - fix.t) / 1000, 0, fix.vessel ? 180 : MAX_EXTRAPOLATE_S);
     const track = fix.track == null ? 0 : fix.track;
-    const p = fix.gsMs > 1 ? movePoint(fix.lat, fix.lon, track, fix.gsMs * dt) : { lat: fix.lat, lon: fix.lon };
+    const moveDir = fix.course != null ? fix.course : track;
+    const p = fix.gsMs > (fix.vessel ? 0.2 : 1) ? movePoint(fix.lat, fix.lon, moveDir, fix.gsMs * dt) : { lat: fix.lat, lon: fix.lon };
     return { lat: p.lat, lon: p.lon, altM: fix.altM, track };
   }
 
@@ -444,7 +533,9 @@
     // Height: GPS height if known, else pressure height; never below the ground.
     const ground = map.queryTerrainElevation ? (map.queryTerrainElevation([cam.lon, cam.lat]) || 0) : 0;
     let alt = cam.altM == null ? ground + (fix && fix.onGround ? 3 : 300) : cam.altM;
-    alt = Math.max(alt, ground + (fix && fix.onGround ? 3 : MIN_CLEARANCE_M));
+    // Ships: eye height above the sea (0 m); never inside a quay or a mudbank.
+    if (fix && fix.vessel) alt = Math.max(alt, ground + 1.5);
+    else alt = Math.max(alt, ground + (fix && fix.onGround ? 3 : MIN_CLEARANCE_M));
 
     // Let a drag drift back.
     if (!dragging && (lookYaw || lookPitch) && now - lookReleasedAt > LOOK_RETURN_MS) {
@@ -456,8 +547,17 @@
     const bearing = norm360(cam.track + v.yaw + lookYaw);
     // Side windows tip with the bank: a left turn drops the left window towards the ground.
     const sideBank = viewName === "left" ? bankDeg : viewName === "right" ? -bankDeg : 0;
-    const pitch = clamp(v.pitch + lookPitch + sideBank, 0, 100);
-    const roll = v.bank ? -bankDeg : 0;
+    let pitch = clamp(v.pitch + lookPitch + sideBank, 0, 100);
+    let roll = v.bank ? -bankDeg : 0;
+    if (fix && fix.vessel) {
+      // Looking ahead you feel the roll as a tilt and the pitch as up/down; to the side, the other way round.
+      const m = seaMotion(now);
+      if (viewName === "forward") { roll += m.roll; pitch += m.pitch; }
+      else if (viewName === "aft") { roll -= m.roll; pitch -= m.pitch; }
+      else if (viewName === "left") { pitch += m.roll; roll -= m.pitch; }
+      else { pitch -= m.roll; roll += m.pitch; }
+      pitch = clamp(pitch, 0, 100);
+    }
     try {
       const opts = map.calculateCameraOptionsFromCameraLngLatAltRotation([cam.lon, cam.lat], alt, bearing, pitch, roll);
       map.jumpTo(opts);
@@ -542,15 +642,29 @@
   function updateHud(f) {
     if (!root || !f) return;
     const set = (k, v) => { const el = root.querySelector(`[data-acv="${k}"]`); if (el) el.textContent = v; };
-    set("alt", f.onGround ? "GND" : (f.altFt != null ? `${Math.round(f.altFt).toLocaleString()} ft` : "—"));
-    set("gs", f.gsKt != null ? `${Math.round(f.gsKt)} kt` : "—");
+    if (f.vessel) {
+      set("alt", f.gsKt != null ? `${f.gsKt.toFixed(1)} kn` : "—");
+      set("gs", f.course != null ? `${String(Math.round(norm360(f.course))).padStart(3, "0")}°` : "—");
+    } else {
+      set("alt", f.onGround ? "GND" : (f.altFt != null ? `${Math.round(f.altFt).toLocaleString()} ft` : "—"));
+      set("gs", f.gsKt != null ? `${Math.round(f.gsKt)} kt` : "—");
+    }
     set("hdg", f.track != null ? `${String(Math.round(norm360(f.track))).padStart(3, "0")}°` : "—");
   }
 
   // ---------- public API ----------
   async function open(container, ac) {
     if (!container) return;
-    if (!root || host !== container || !container.contains(root)) {
+    const wantVessel = Boolean(ac && ac._vessel);
+    const modeChanged = wantVessel !== vesselMode;
+    if (modeChanged) {
+      vesselMode = wantVessel;
+      VIEWS = vesselMode ? VIEWS_SHIP : VIEWS_AIR;
+      let saved = null;
+      try { saved = localStorage.getItem(vesselMode ? SHIP_VIEW_KEY : VIEW_KEY); } catch (_) {}
+      viewName = VIEWS[saved] ? saved : "forward";
+    }
+    if (!root || modeChanged || host !== container || !container.contains(root)) {
       if (root && root.parentNode) root.parentNode.removeChild(root);
       if (map) { try { map.remove(); } catch (_) {} map = null; mapReady = false; }
       homeMarker = null; homeEl = null; homeKey = "";
@@ -561,12 +675,12 @@
     const hex = String((ac && (ac.hex || ac.r || ac.flight)) || "").trim().toLowerCase();
     if (hex !== currentHex) {
       currentHex = hex;
-      fix = null; blendFrom = null; lastTrackSample = null; bankDeg = 0;
+      fix = null; blendFrom = null; lastTrackSample = null; bankDeg = 0; rotDeg = 0;
       lookYaw = 0; lookPitch = 0;
     }
     update(ac, false);
     drawCockpit();
-    if (!fix) { showMsg("No position for this aircraft yet."); }
+    if (!fix) { showMsg(vesselMode ? "No position for this ship yet." : "No position for this aircraft yet."); }
     running = true;
     cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(frame);
@@ -587,7 +701,7 @@
     if (!f) return;
     updateHud(f);
     // Same fix as before (the card is refreshed more often than new positions arrive).
-    if (fix && f.lat === fix.lat && f.lon === fix.lon && f.altM === fix.altM && f.track === fix.track) return;
+    if (fix && f.lat === fix.lat && f.lon === fix.lon && f.altM === fix.altM && f.track === fix.track && f.course === fix.course) return;
     const now = performance.now();
     if (fix) {
       const cur = cameraState(now);
@@ -595,6 +709,14 @@
     }
     if (f.track == null) f.track = fix ? fix.track : 0;
 
+    if (f.vessel) {
+      // Ships: rate of turn (degrees a minute) for the bridge instruments; no banking.
+      if (lastTrackSample && f.track != null) {
+        const dt = (f.t - lastTrackSample.t) / 1000;
+        if (dt > 1 && dt < 600) rotDeg = rotDeg * 0.5 + clamp(angDiff(lastTrackSample.track, f.track) / dt * 60, -60, 60) * 0.5;
+      }
+      bankDeg = 0;
+    } else
     // Bank from turn rate: tan(bank) = v * turnRate / g. Smoothed, limited to ±35°.
     if (lastTrackSample && f.track != null && f.gsMs > 20) {
       const dt = (f.t - lastTrackSample.t) / 1000;
@@ -618,5 +740,5 @@
     dragging = false;
   }
 
-  window.HOSAC_AircraftView = { open, update, close, setView };
+  window.HOSAC_AircraftView = { open, update, close, setView, _map: () => map }; // _map: for checks only
 })();

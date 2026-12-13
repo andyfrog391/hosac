@@ -13,6 +13,9 @@
  *   live  — screens, needles, HUD: moved by live() from the aircraft's speed, height, heading,
  *           climb rate and bank. Screens stay bright at night and reflect faintly in the glass.
  *   front — yokes and sticks, in front of the screens (dimmed at night like the frame)
+ * Ships (classify on an object with _vessel): a ship's bridge (cargo with containers or hatches, tanker
+ * with pipework, passenger, navy), a wheelhouse (tug, pilot, fishing, work boat, patrol), a lifeboat,
+ * or a yacht / motorboat helm; screens: radar, chart, conning display and ceiling repeaters.
  * The drawings are generic, in the style of each kind of aircraft; no makers' marks.
  *
  * Used by aircraft-view.js:  HOSAC_Cockpit.classify(ac) → { kind, label, name }
@@ -30,6 +33,7 @@
   const MIL_TRANSPORT = /^(A400|C130|C30J|C17|C5M?|AN12|AN22|AN124|A124|IL76|KC390|C2|E3TF|E3CF|K35R|KC35|VOYG|A332M?|P8|E7|C27J|CN35|C295)$/;
 
   function classify(ac) {
+    if (ac && ac._vessel) return classifyVessel(ac._vessel);
     const t = String((ac && ac.t) || "").trim().toUpperCase();
     const desc = String((ac && ac.desc) || "").trim();
     const shape = typeof window.HOSAC_aircraftShape === "function" ? window.HOSAC_aircraftShape(ac) : "airliner";
@@ -640,16 +644,304 @@
     return { frame, live, holes: "" };
   }
 
+
+  // ======================= ships: the view from the bridge =======================
+  const SHIP_LABEL = { cargo: "Cargo", tanker: "Tanker", passenger: "Passenger", hsc: "High-speed craft", fishing: "Fishing", tug: "Tug", pilot: "Pilot boat",
+    work: "Work vessel", service: "Port service", sar: "Lifeboat", law: "Patrol", military: "Navy", leisure: "Pleasure craft", other: "Vessel", unknown: "Vessel" };
+  function classifyVessel(v) {
+    const cat = v.cat || "unknown", len = Number(v.len) || 0;
+    const out = (kind, sub, family) => ({ kind, sub, label: `${SHIP_LABEL[cat] || "Vessel"} · ${family}`, name: v.name || "" });
+    if (cat === "beacon") return { kind: null, label: "Distress beacon", name: v.name || "" };
+    if (cat === "sar") return out("lifeboat", "sar", "lifeboat wheelhouse");
+    if (cat === "leisure") return (Number(v.type) === 36 || Number(v.nav) === 8) ? out("yacht", "sail", "yacht cockpit") : out("motorboat", "motor", "helm");
+    if (cat === "cargo") return out("bridge", len >= 120 || !len ? "container" : "general", "ship's bridge");
+    if (cat === "tanker") return out("bridge", "tanker", "ship's bridge");
+    if (cat === "passenger" || cat === "hsc") return out("bridge", "passenger", "ship's bridge");
+    if (cat === "military") return len && len < 45 ? out("wheelhouse", "patrol", "wheelhouse") : out("bridge", "navy", "ship's bridge");
+    if (len >= 90) return out("bridge", "general", "ship's bridge");
+    if (cat === "tug") return out("wheelhouse", "tug", "wheelhouse");
+    if (cat === "fishing") return out("wheelhouse", "fishing", "wheelhouse");
+    if (cat === "pilot" || cat === "law") return out("wheelhouse", "pilot", "wheelhouse");
+    return out("wheelhouse", "work", "wheelhouse");
+  }
+  const SHIP_PAL = {
+    bridge:     { ceil: "#c4c8c9", frame: "#4b5157", frameLow: "#30353a", glare: "#3b4146", glareLow: "#24282c", lip: "#1d2024", panel: "#6c7379", panelLow: "#4d5358", plate: "#80878d", plateLow: "#6a7177" },
+    wheelhouse: { ceil: "#d8d9d4", frame: "#dfe0db", frameLow: "#b9bab4", glare: "#3b4044", glareLow: "#25292c", lip: "#1d2023", panel: "#5c6268", panelLow: "#43484d", plate: "#70777d", plateLow: "#5b6167" },
+    lifeboat:   { ceil: "#2b3644", frame: "#25303c", frameLow: "#1b232c", glare: "#1d242c", glareLow: "#141a20", lip: "#11161b", panel: "#2f3843", panelLow: "#232a33", plate: "#3a4450", plateLow: "#2d3640" },
+    yacht:      { ceil: "#cfd3d6", frame: "#e9ecee", frameLow: "#c9ced2", glare: "#2c3034", glareLow: "#1d2023", lip: "#1b1e21", panel: "#3b4045", panelLow: "#2a2e32", plate: "#4a5056", plateLow: "#393e43" }
+  };
+  SHIP_PAL.motorboat = SHIP_PAL.yacht;
+  const HZ = 447; // the horizon's height on screen (bridge views look 3° down with a 55° view)
+
+  // --- screens (live layer) ---
+  function radar(x, y, w, h) {
+    const cx = x + w / 2, cy = y + h * .52, r = Math.min(w, h) * .42, id = `cpR${uid++}`;
+    let ticks = "";
+    for (let a = 0; a < 360; a += 10) { const rad = a * Math.PI / 180, r1 = r - (a % 30 ? 6 : 12); ticks += `M${f1(cx + Math.sin(rad) * r)} ${f1(cy - Math.cos(rad) * r)}L${f1(cx + Math.sin(rad) * r1)} ${f1(cy - Math.cos(rad) * r1)}`; }
+    let labels = "";
+    for (let a = 0; a < 360; a += 90) labels += `<text x="${f1(cx)}" y="${f1(cy - r + 26)}" font-size="13" fill="#9fe7b4" text-anchor="middle" transform="rotate(${a} ${f1(cx)} ${f1(cy)})">${["N", "E", "S", "W"][a / 90]}</text>`;
+    const blob = (dx, dy, rx, ry) => `<ellipse cx="${f1(cx + dx * r)}" cy="${f1(cy + dy * r)}" rx="${f1(rx * r)}" ry="${f1(ry * r)}" fill="#ffcf4a" fill-opacity=".75"/>`;
+    return `<clipPath id="${id}"><circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r)}"/></clipPath>
+      <rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}" fill="#020504"/>
+      <circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r)}" fill="#03150b"/>
+      <g clip-path="url(#${id})">
+        <path d="M${f1(cx - r * .9)} ${f1(cy - r * .55)}Q${f1(cx - r * .3)} ${f1(cy - r * .2)} ${f1(cx - r * .45)} ${f1(cy + r * .5)}" stroke="#ffcf4a" stroke-opacity=".7" stroke-width="7" fill="none"/>
+        <path d="M${f1(cx + r * .95)} ${f1(cy - r * .1)}Q${f1(cx + r * .45)} ${f1(cy + r * .1)} ${f1(cx + r * .6)} ${f1(cy + r * .8)}" stroke="#ffcf4a" stroke-opacity=".6" stroke-width="6" fill="none"/>
+        ${blob(.25, -.45, .03, .02)}${blob(-.2, -.7, .025, .02)}${blob(.4, .25, .02, .018)}
+        <path d="M${f1(cx)} ${f1(cy)}L${f1(cx + r * .35)} ${f1(cy - r * .94)}" stroke="#9fe7b4" stroke-opacity=".35" stroke-width="${f1(r * .5)}" stroke-linecap="butt" opacity=".25"/>
+      </g>
+      <g data-cp-rose data-cx="${f1(cx)}" data-cy="${f1(cy)}"><path d="${ticks}" stroke="#9fe7b4" stroke-width="2"/>${labels}</g>
+      ${[.33, .66].map((k) => `<circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r * k)}" fill="none" stroke="#9fe7b4" stroke-opacity=".35" stroke-width="1.5"/>`).join("")}
+      <path d="M${f1(cx)} ${f1(cy)}V${f1(cy - r)}" stroke="#e8edf2" stroke-width="2"/>
+      ${T(x + 10, y + 22, "HDG", 13, "#9fe7b4", "start")}${T(x + 48, y + 22, "—", 15, "#e8edf2", "start", 'data-cp-txt="hdg"')}
+      ${T(x + w - 10, y + 22, "6 NM", 13, "#9fe7b4", "end")}${T(x + 10, y + h - 10, "SOG", 13, "#9fe7b4", "start")}${T(x + 48, y + h - 10, "—", 15, "#e8edf2", "start", 'data-cp-txt="sog1"')}`;
+  }
+  function ecdis(x, y, w, h) {
+    const cx = x + w * .5, cy = y + h * .58, id = `cpE${uid++}`;
+    return `<clipPath id="${id}"><rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}"/></clipPath>
+      <rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}" fill="#bcd9ee"/>
+      <g clip-path="url(#${id})">
+        <path d="M${f1(x)} ${f1(y + h * .1)}C${f1(x + w * .3)} ${f1(y + h * .2)} ${f1(x + w * .35)} ${f1(y + h * .45)} ${f1(x + w * .2)} ${f1(y + h)}H${f1(x)}Z" fill="#f2deb0" stroke="#7b6a46" stroke-width="1.5"/>
+        <path d="M${f1(x + w)} ${f1(y)}C${f1(x + w * .75)} ${f1(y + h * .25)} ${f1(x + w * .8)} ${f1(y + h * .6)} ${f1(x + w)} ${f1(y + h * .8)}Z" fill="#f2deb0" stroke="#7b6a46" stroke-width="1.5"/>
+        <path d="M${f1(x + w * .26)} ${f1(y + h * .3)}C${f1(x + w * .4)} ${f1(y + h * .6)} ${f1(x + w * .3)} ${f1(y + h * .9)} ${f1(x + w * .3)} ${f1(y + h)}" fill="none" stroke="#7fb3d5" stroke-width="10" stroke-opacity=".6"/>
+        <path d="M${f1(cx)} ${f1(y + h)}L${f1(cx + w * .05)} ${f1(y + h * .3)}L${f1(cx + w * .1)} ${f1(y - 10)}" fill="none" stroke="#c03bc0" stroke-width="3" stroke-dasharray="10 6"/>
+        ${[[.6, .25], [.7, .7], [.42, .82]].map(([a, b]) => `<circle cx="${f1(x + w * a)}" cy="${f1(y + h * b)}" r="5" fill="#d33" stroke="#fff" stroke-width="1.5"/>`).join("")}
+        <g data-cp-needle="hdg" data-scale="1" data-a0="0" data-min="-99999" data-max="99999" data-cx="${f1(cx)}" data-cy="${f1(cy)}">
+          <path d="M${f1(cx)} ${f1(cy - 18)}l10 26h-20z" fill="#111" stroke="#fff" stroke-width="2"/><path d="M${f1(cx)} ${f1(cy - 18)}V${f1(cy - h * .4)}" stroke="#111" stroke-width="2.5"/></g>
+      </g>
+      <rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="24" fill="#1d2b3a"/>${T(x + 8, y + 17, "CHART · NORTH UP", 12, "#dbe7f3", "start")}`;
+  }
+  function conning(x, y, w, h) {
+    const cx = x + w / 2, ry = y + h * .9, rr = Math.min(w * .38, h * .38);
+    const row = (lab, key, yy) => T(x + 12, yy, lab, 13, "#8aa0b4", "start") + T(x + w - 12, yy, "—", 22, "#e8edf2", "end", `data-cp-txt="${key}" font-family="ui-monospace,Menlo,Consolas,monospace" font-weight="700"`);
+    return `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(w)}" height="${f1(h)}" fill="#05090e"/>
+      ${row("HEADING", "hdgDeg", y + h * .14)}${row("SPEED (SOG)", "sog1kn", y + h * .28)}${row("COURSE (COG)", "cogDeg", y + h * .42)}${row("RATE OF TURN", "rotTxt", y + h * .56)}
+      <path d="M${f1(cx - rr)} ${f1(ry)}A${f1(rr)} ${f1(rr)} 0 0 1 ${f1(cx + rr)} ${f1(ry)}" fill="none" stroke="#3a4654" stroke-width="10"/>
+      <path d="M${f1(cx - rr)} ${f1(ry)}A${f1(rr)} ${f1(rr)} 0 0 1 ${f1(cx - rr * .05)} ${f1(ry - rr)}" fill="none" stroke="#d9433b" stroke-width="4"/>
+      <path d="M${f1(cx + rr * .05)} ${f1(ry - rr)}A${f1(rr)} ${f1(rr)} 0 0 1 ${f1(cx + rr)} ${f1(ry)}" fill="none" stroke="#2fbf4a" stroke-width="4"/>
+      <g data-cp-needle="rudder" data-scale="1.8" data-a0="0" data-min="-70" data-max="70" data-cx="${f1(cx)}" data-cy="${f1(ry)}"><path d="M${f1(cx)} ${f1(ry)}V${f1(ry - rr * .92)}" stroke="#f5c518" stroke-width="5" stroke-linecap="round"/></g>
+      ${T(cx, ry - 6, "RUDDER", 11, "#8aa0b4")}`;
+  }
+  // Repeaters hanging from the bridge ceiling (live numbers).
+  function repeaters(W, y) {
+    const cx = W / 2, bw = Math.min(.12 * W, 170), gap = 18;
+    const items = [["HDG", "hdg"], ["SOG", "sog1"], ["COG", "cog"], ["ROT", "rotShort"]];
+    const x0 = cx - (items.length * bw + (items.length - 1) * gap) / 2;
+    let frame = "", live = "";
+    items.forEach(([lab, key], i) => {
+      const x = x0 + i * (bw + gap);
+      frame += `<path d="M${f1(x + bw * .3)} 0V${y}M${f1(x + bw * .7)} 0V${y}" stroke="#2a2e32" stroke-width="5"/><rect x="${f1(x)}" y="${y}" width="${f1(bw)}" height="62" rx="6" fill="url(#cpBlack)"/>`;
+      live += `<rect x="${f1(x + 7)}" y="${y + 7}" width="${f1(bw - 14)}" height="48" rx="3" fill="#120b02"/>` + T(x + 14, y + 26, lab, 12, "#c98a2a", "start") +
+        T(x + bw - 14, y + 47, "—", 24, "#ffb21a", "end", `data-cp-txt="${key}" font-family="ui-monospace,Menlo,Consolas,monospace" font-weight="700"`);
+    });
+    return { frame, live };
+  }
+  function shipWheel(cx, cy, r, spokes = 8, rim = "#5a3a1e") {
+    let s = `<circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r)}" fill="none" stroke="#000" stroke-opacity=".4" stroke-width="${f1(r * .16)}" transform="translate(0 6)"/>
+      <circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r)}" fill="none" stroke="${rim}" stroke-width="${f1(r * .13)}"/>
+      <circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r)}" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="${f1(r * .03)}" transform="translate(-2 -3)"/>`;
+    for (let i = 0; i < spokes; i++) {
+      const a = (i / spokes) * Math.PI * 2;
+      s += `<path d="M${f1(cx)} ${f1(cy)}L${f1(cx + Math.cos(a) * r * 1.22)} ${f1(cy + Math.sin(a) * r * 1.22)}" stroke="${rim}" stroke-width="${f1(r * .07)}" stroke-linecap="round"/>`;
+    }
+    return s + `<circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(r * .16)}" fill="url(#cpMetal)"/>`;
+  }
+
+  // --- what you see over the bow (behind the glass) ---
+  function foredeck(sub, W, near, bowY) {
+    const cx = W / 2;
+    const deckCol = { container: "#6b2a20", general: "#5d3a2a", tanker: "#7d2a1e", passenger: "#e7eaed", navy: "#6b737b", tug: "#3b4148", fishing: "#455a64", pilot: "#3a3f45", patrol: "#5f676f", work: "#4a5258", sar: "#26384d" }[sub] || "#555";
+    const edge = sub === "passenger" ? "#b8bec4" : "#d7dbde";
+    let s = `<path d="${P([[-.15 * W, near], [1.15 * W, near], [cx + .035 * W, bowY + 6], [cx, bowY], [cx - .035 * W, bowY + 6]])}" fill="${deckCol}"/>
+      <path d="M${f1(-.15 * W)} ${near}L${f1(cx - .035 * W)} ${bowY + 6}L${f1(cx)} ${bowY}L${f1(cx + .035 * W)} ${bowY + 6}L${f1(1.15 * W)} ${near}" fill="none" stroke="${edge}" stroke-width="6"/>`;
+    // Rails along the sides up to the bow
+    s += `<path d="M${f1(-.15 * W)} ${near - 50}L${f1(cx)} ${bowY - 12}L${f1(1.15 * W)} ${near - 50}" fill="none" stroke="${edge}" stroke-width="3" stroke-opacity=".8"/>`;
+    const lerp = (a, b, t) => a + (b - a) * t;
+    if (sub === "container") {
+      const cols = ["#1f5fa8", "#b23a2e", "#2e7d4f", "#c9a227", "#7a7f85", "#e8e8e8", "#8a3f86", "#1f8a9a"];
+      // Seen from high up: rows of stacks stretching towards the bow, mostly their tops, stopping short of the forecastle.
+      const rows = 14, far = bowY + 34;
+      for (let j = rows - 1; j >= 0; j--) {
+        const e = (q) => 1 - Math.pow(1 - q, 1.6);
+        const t = j / rows, t2 = (j + .85) / rows;
+        const y = lerp(near + 10, far, e(t)), y2 = lerp(near + 10, far, e(t2));
+        const wd = lerp(1.05 * W, .16 * W, e(t)), wd2 = lerp(1.05 * W, .16 * W, e(t2));
+        const side = Math.max(2, lerp(26, 3, e(t)));       // the visible end wall of each stack
+        const n = 12;
+        for (let i = 0; i < n; i++) {
+          const c = cols[(i * 5 + j * 3 + (i > 5 ? 1 : 0)) % cols.length];
+          const a0 = cx - wd / 2 + (wd / n) * i, a1 = a0 + wd / n - 1.5, b0 = cx - wd2 / 2 + (wd2 / n) * i, b1 = b0 + wd2 / n - 1.2;
+          s += `<path d="${P([[a0, y], [a1, y], [b1, y2], [b0, y2]])}" fill="${c}"/>`;                // top
+          s += `<rect x="${f1(a0)}" y="${f1(y)}" width="${f1(a1 - a0)}" height="${f1(side)}" fill="${c}" opacity=".72"/>`; // end wall
+        }
+        s += `<path d="M${f1(cx - wd / 2)} ${f1(y)}H${f1(cx + wd / 2)}" stroke="#000" stroke-opacity=".35" stroke-width="2"/>`;
+      }
+      s += `<path d="${P([[cx - .09 * W, far + 2], [cx + .09 * W, far + 2], [cx + .03 * W, bowY + 8], [cx - .03 * W, bowY + 8]])}" fill="#6b2a20"/>`;
+      s += `<path d="M${f1(cx)} ${bowY - 6}V${bowY - 70}" stroke="#d7dbde" stroke-width="4"/><circle cx="${f1(cx)}" cy="${bowY - 72}" r="4" fill="#fff"/>`;
+    } else if (sub === "general") {
+      for (let j = 5; j >= 0; j--) {
+        const t = j / 6, e = 1 - Math.pow(1 - t, 1.8);
+        const y = lerp(near, bowY + 20, e), wd = lerp(.7 * W, .07 * W, e), hgt = lerp(60, 5, e);
+        s += `<rect x="${f1(cx - wd / 2)}" y="${f1(y - hgt)}" width="${f1(wd)}" height="${f1(hgt * .8)}" fill="#3e5a3a"/>`;
+      }
+      s += `<path d="M${f1(cx - .1 * W)} ${near - 20}L${f1(cx - .02 * W)} ${bowY - 40}" stroke="#d1a21f" stroke-width="8"/>`;
+    } else if (sub === "tanker") {
+      s += `<path d="M${f1(cx)} ${near}L${f1(cx)} ${bowY + 2}" stroke="#d7dbde" stroke-width="26"/><path d="M${f1(cx)} ${near}L${f1(cx)} ${bowY + 2}" stroke="#7b8086" stroke-width="8"/>`;
+      for (const o of [-.22, -.14, .14, .22]) s += `<path d="M${f1(cx + o * W)} ${near}L${f1(cx + o * W * .08)} ${bowY + 8}" stroke="#2f7d4f" stroke-width="7"/>`;
+      s += `<path d="M${f1(cx + .05 * W)} ${near - 120}L${f1(cx + .02 * W)} ${HZ + 20}" stroke="#e5e7ea" stroke-width="10"/>`;
+    } else if (sub === "passenger") {
+      s += `<path d="${P([[cx - .2 * W, near], [cx + .2 * W, near], [cx + .02 * W, bowY + 18], [cx - .02 * W, bowY + 18]])}" fill="#1f3550" fill-opacity=".55"/>
+        <path d="M${f1(cx)} ${bowY}V${bowY - 80}" stroke="#e7eaed" stroke-width="5"/>`;
+    } else if (sub === "navy") {
+      s += `<rect x="${f1(cx - .05 * W)}" y="${near - 160}" width="${f1(.1 * W)}" height="90" rx="20" fill="#59616a"/><path d="M${f1(cx)} ${near - 150}L${f1(cx)} ${bowY + 30}" stroke="#4b525a" stroke-width="16"/>`;
+    }
+    if (sub === "tug") s += `<path d="M${f1(-.15 * W)} ${near - 10}L${f1(cx - .04 * W)} ${bowY + 14}Q${f1(cx)} ${bowY - 4} ${f1(cx + .04 * W)} ${bowY + 14}L${f1(1.15 * W)} ${near - 10}" fill="none" stroke="#141516" stroke-width="34"/>`;
+    if (sub === "fishing") s += `<path d="M${f1(cx - .18 * W)} ${near}L${f1(cx - .1 * W)} ${HZ - 60}L${f1(cx + .1 * W)} ${HZ - 60}L${f1(cx + .18 * W)} ${near}" fill="none" stroke="#e0a21f" stroke-width="12"/>`;
+    return s;
+  }
+  // Bow wave and wake
+  const wake = (W, sternY, spread) => `<path d="${P([[W / 2 - 40, sternY], [W / 2 + 40, sternY], [W / 2 + spread * W, HZ + 4], [W / 2 - spread * W, HZ + 4]])}" fill="#f4f8fb" fill-opacity=".35"/>
+    <path d="M${f1(W / 2 - 40)} ${sternY}L${f1(W / 2 - spread * W)} ${HZ + 4}M${f1(W / 2 + 40)} ${sternY}L${f1(W / 2 + spread * W)} ${HZ + 4}" stroke="#fff" stroke-opacity=".55" stroke-width="6"/>`;
+
+  function bridgeFront(sub, W, kind) {
+    const pal = SHIP_PAL[kind], cx = W / 2;
+    const big = kind === "bridge";
+    const top = big ? 150 : kind === "lifeboat" ? 230 : 175, bot = big ? 600 : kind === "lifeboat" ? 600 : 640;
+    const behind = foredeck(sub, W, big ? 680 : 760, big ? HZ + 22 : HZ + 70);
+    const n = big ? Math.max(4, Math.round(W / 260)) : 3, gap = big ? 22 : kind === "lifeboat" ? 40 : 30;
+    const pw = (W + 40 - gap * (n - 1)) / n;
+    const wins = [];
+    for (let i = 0; i < n; i++) {
+      const x0 = -20 + i * (pw + gap), x1 = x0 + pw;
+      wins.push([[x0 + 10, bot], [x0, top], [x1, top], [x1 - 10, bot]]);
+    }
+    const sh = shell(W, wins, "url(#cpFrame)", big ? 10 : 22);
+    let s = behind + sh.svg;
+    // Sun blinds part-way down on some windows
+    if (big) wins.forEach((w, i) => { if (i % 2 === 0) s += `<rect x="${f1(w[1][0] + 4)}" y="${top}" width="${f1(pw - 8)}" height="${i % 4 === 0 ? 70 : 40}" fill="#2b2418" fill-opacity=".55"/><rect x="${f1(w[1][0] + 4)}" y="${(i % 4 === 0 ? 70 : 40) + top - 6}" width="${f1(pw - 8)}" height="8" fill="#5b5040"/>`; });
+    // Clear-view screen (a spinning glass disc) on the middle window of smaller craft; wipers on the others
+    if (!big) {
+      const mid = wins[1], mx = (mid[1][0] + mid[2][0]) / 2, my = (top + bot) / 2 - 20, rr = Math.min(pw * .34, 120);
+      s += `<circle cx="${f1(mx)}" cy="${f1(my)}" r="${f1(rr)}" fill="#fff" fill-opacity=".05" stroke="#2a2e32" stroke-width="10"/><circle cx="${f1(mx)}" cy="${f1(my)}" r="16" fill="url(#cpMetal)"/>`;
+      [wins[0], wins[2]].forEach((w) => { const px = (w[0][0] + w[3][0]) / 2; s += `<path d="M${f1(px)} ${bot - 6}L${f1(px - pw * .3)} ${bot - 30}" stroke="#141517" stroke-width="8" stroke-linecap="round"/><circle cx="${f1(px)}" cy="${bot - 6}" r="9" fill="#141517"/>`; });
+    } else {
+      wins.forEach((w, i) => { if (i % 2) { const px = (w[0][0] + w[3][0]) / 2; s += `<path d="M${f1(px)} ${bot - 4}V${bot - 160}" stroke="#141517" stroke-width="7"/>`; } });
+    }
+    // Console along the front
+    s += `<path d="M-10 ${bot + 22}H${W + 10}V${bot + 92}H-10Z" fill="url(#cpGlare)"/><path d="M-10 ${bot + 92}H${W + 10}V${bot + 108}H-10Z" fill="url(#cpLip)"/>
+      <path d="M-10 ${bot + 108}H${W + 10}V${H}H-10Z" fill="url(#cpPanel)"/>`;
+    let live = "";
+    const sw = Math.min((big ? .21 : .24) * W, 320), sy = bot + 135, sh2 = H - sy + 40;
+    const screens = big ? [["radar", -.37], ["ecdis", -.135], ["conning", .135], ["radar", .37]] : [["radar", -.2], ["ecdis", .08]];
+    screens.forEach(([k, o]) => {
+      const x = cx + o * W - sw / 2;
+      if (x > W + 10 || x + sw < -10) return;
+      s += bezel(x, sy, sw, Math.min(sw * .82, sh2), false);
+      live += (k === "radar" ? radar : k === "ecdis" ? ecdis : conning)(x, sy, sw, Math.min(sw * .82, sh2)) + glassOn(x, sy, sw, sw * .82);
+    });
+    if (!big) {
+      // VHF radio and engine controls
+      s += `<rect x="${f1(cx + .3 * W)}" y="${bot + 128}" width="${f1(.14 * W)}" height="54" rx="6" fill="url(#cpBlack)"/>` + knob(cx + .33 * W, bot + 155, 11);
+      live += T(cx + .36 * W, bot + 164, "CH 16", 20, "#3cff7a", "start", 'font-family="ui-monospace,Menlo,Consolas,monospace" font-weight="700"');
+    }
+    // Ceiling repeaters on big bridges
+    if (big) { const r = repeaters(W, 52); s += r.frame; live += r.live; }
+    s += finish(W);
+    const front = big ? `<rect x="${f1(cx - 34)}" y="935" width="68" height="80" rx="12" fill="url(#cpPlate)"/>` + shipWheel(cx, 960, 30, 6, "#202326")
+      : kind === "lifeboat" ? `<rect x="${f1(cx + .12 * W)}" y="860" width="50" height="160" rx="14" fill="url(#cpBlack)"/><circle cx="${f1(cx + .12 * W + 25)}" cy="860" r="26" fill="url(#cpKnob)"/>` + shipWheel(cx - .12 * W, 940, 70, 6, "#1c1e21")
+      : shipWheel(cx, 960, Math.min(.12 * W, 150), 8, sub === "tug" ? "#2a2c2f" : "#5a3a1e") + `<rect x="${f1(cx + .24 * W)}" y="900" width="30" height="110" rx="10" fill="#1b1d20"/><circle cx="${f1(cx + .24 * W + 15)}" cy="900" r="20" fill="#b3261e"/>`;
+    return { frame: s, live, front, holes: sh.holes };
+  }
+
+  // Side windows / bridge wing (left; the right is the mirror) and the view aft.
+  function bridgeSide(sub, W, kind, aft) {
+    const big = kind === "bridge", cx = W / 2;
+    const top = big ? 160 : kind === "lifeboat" ? 240 : 180, bot = big ? 610 : 640;
+    let behind = "";
+    if (aft) {
+      // Over the stern: the deck behind the bridge (and the funnel on big ships), then the wake.
+      behind = wake(W, big ? 560 : 650, big ? .22 : .3) + `<path d="${P([[-.1 * W, 760], [1.1 * W, 760], [cx + .08 * W, big ? 560 : 650], [cx - .08 * W, big ? 560 : 650]])}" fill="${big ? "#5c3a2c" : "#4a5258"}"/>`;
+      if (big) behind += `<path d="M${f1(cx - .12 * W)} 700Q${f1(cx - .12 * W)} 330 ${f1(cx - .06 * W)} 300H${f1(cx + .06 * W)}Q${f1(cx + .12 * W)} 330 ${f1(cx + .12 * W)} 700Z" fill="#b42f22"/><rect x="${f1(cx - .1 * W)}" y="300" width="${f1(.2 * W)}" height="60" fill="#151617"/>`;
+    } else {
+      // The bridge wing (or the side deck) with its rail, the sea beyond.
+      behind = big ? `<path d="M-10 ${bot - 30}H${W + 10}V${bot + 40}H-10Z" fill="#9aa1a7"/><path d="M-10 ${bot - 120}H${W + 10}" stroke="#e5e8ea" stroke-width="7"/>` +
+        Array.from({ length: 8 }, (_, i) => `<path d="M${f1((i + .5) * W / 8)} ${bot - 120}V${bot - 30}" stroke="#e5e8ea" stroke-width="5"/>`).join("")
+        : `<path d="M-10 ${bot - 40}H${W + 10}V${bot + 40}H-10Z" fill="${sub === "sar" ? "#26384d" : "#4a5258"}"/><path d="M-10 ${bot - 44}H${W + 10}" stroke="#d7dbde" stroke-width="10"/>`;
+    }
+    const n = big ? 3 : 2, gap = 28, pw = (W * .86 - gap * (n - 1)) / n, x0 = W * .07;
+    const wins = [];
+    for (let i = 0; i < n; i++) { const a = x0 + i * (pw + gap); wins.push([[a, bot], [a, top], [a + pw, top], [a + pw, bot]]); }
+    const sh = shell(W, wins, "url(#cpFrame)", big ? 10 : 22);
+    let s = behind + sh.svg;
+    if (!aft && big) s += `<rect x="${f1(x0 + pw + gap / 2 - 9)}" y="${f1((top + bot) / 2 - 40)}" width="18" height="80" rx="6" fill="url(#cpBlack)"/>`; // wing door handle
+    s += `<path d="M-10 ${bot + 30}H${W + 10}V${H}H-10Z" fill="url(#cpPanel)"/><path d="M-10 ${bot + 30}H${W + 10}V${bot + 46}H-10Z" fill="url(#cpLip)"/>`;
+    if (!aft) s += `<rect x="${f1(.2 * W)}" y="${bot + 90}" width="${f1(.3 * W)}" height="${f1(H - bot - 60)}" rx="10" fill="url(#cpPlate)"/><rect x="${f1(.23 * W)}" y="${bot + 110}" width="${f1(.12 * W)}" height="60" rx="4" fill="#0b0d0f"/>`;
+    return { frame: s + finish(W), live: "", front: "", holes: sh.holes };
+  }
+
+  // Yachts and motorboats: out in the open air.
+  function yachtView(sub, W, view) {
+    const cx = W / 2, sail = sub === "sail";
+    let s = "";
+    if (view === "forward") {
+      s += `<path d="${P([[-.25 * W, H], [1.25 * W, H], [cx + .02 * W, HZ + 60], [cx, HZ + 50], [cx - .02 * W, HZ + 60]])}" fill="#eef1f3"/>
+        <path d="${P([[-.25 * W, H], [1.25 * W, H], [cx + .02 * W, HZ + 60], [cx, HZ + 50], [cx - .02 * W, HZ + 60]])}" fill="none" stroke="#8d969e" stroke-width="5"/>
+        <path d="${P([[cx - .3 * W, H], [cx + .3 * W, H], [cx + .1 * W, 720], [cx - .1 * W, 720]])}" fill="#dfe3e6"/>
+        <path d="M${f1(cx - .1 * W)} 720H${f1(cx + .1 * W)}" stroke="#9aa2a9" stroke-width="4"/>
+        <path d="M${f1(-.2 * W)} 820L${f1(cx - .012 * W)} ${HZ + 30}M${f1(1.2 * W)} 820L${f1(cx + .012 * W)} ${HZ + 30}" stroke="#bfc5ca" stroke-width="3"/>
+        <path d="M${f1(-.2 * W)} 900L${f1(cx - .015 * W)} ${HZ + 40}M${f1(1.2 * W)} 900L${f1(cx + .015 * W)} ${HZ + 40}" stroke="#bfc5ca" stroke-width="3"/>
+        <path d="M${f1(cx - .03 * W)} ${HZ + 56}Q${f1(cx)} ${HZ + 18} ${f1(cx + .03 * W)} ${HZ + 56}" fill="none" stroke="#c9ced2" stroke-width="5"/>`;
+      if (sail) {
+        s += `<path d="M${f1(cx - .03 * W)} -10L${f1(cx - .015 * W)} 740" stroke="#c9ced3" stroke-width="16"/><path d="M${f1(cx - .03 * W)} -10L${f1(cx - .015 * W)} 740" stroke="#fff" stroke-opacity=".5" stroke-width="4" transform="translate(-4 0)"/>
+          <path d="M${f1(cx - .025 * W)} 40L${f1(cx)} ${HZ + 50}" stroke="#555" stroke-width="2.5"/>
+          <path d="M${f1(cx - .025 * W)} 60L${f1(-.1 * W)} 860M${f1(cx - .025 * W)} 60L${f1(1.1 * W)} 860" stroke="#666" stroke-width="2.5"/>
+          <path d="M${f1(cx - .022 * W)} 70L${f1(cx + .004 * W)} ${HZ + 46}L${f1(cx + .3 * W)} ${HZ + 160}Z" fill="#f7f7f2" fill-opacity=".9" stroke="#c8c8bd" stroke-width="3"/>
+          <path d="M${f1(cx + .004 * W)} ${HZ + 46}L${f1(cx + .3 * W)} ${HZ + 160}" stroke="#9c9c90" stroke-width="3"/>`;
+      } else {
+        s += `<path d="M-10 560Q${f1(cx)} 470 ${W + 10} 560" fill="none" stroke="#2a2e32" stroke-width="16"/><path d="M-10 560Q${f1(cx)} 470 ${W + 10} 560V600Q${f1(cx)} 515 -10 600Z" fill="#7aa9c4" fill-opacity=".12"/>`;
+      }
+    } else if (view === "aft") {
+      s += wake(W, 760, .32) + `<path d="${P([[-.1 * W, H], [1.1 * W, H], [cx + .25 * W, 760], [cx - .25 * W, 760]])}" fill="#eef1f3"/>
+        <path d="M${f1(cx - .3 * W)} 760Q${f1(cx)} 690 ${f1(cx + .3 * W)} 760" fill="none" stroke="#c9ced3" stroke-width="10"/>`;
+    } else {
+      s += `<path d="M-10 800H${W + 10}V${H}H-10Z" fill="#eef1f3"/><path d="M-10 800H${W + 10}" stroke="#8d969e" stroke-width="6"/>
+        <path d="M-10 640H${W + 10}M-10 720H${W + 10}" stroke="#bfc5ca" stroke-width="4"/>` +
+        [.15, .5, .85].map((k) => `<path d="M${f1(k * W)} 800V630" stroke="#c9ced3" stroke-width="9"/>`).join("");
+    }
+    s += `<rect width="${W}" height="${H}" fill="url(#cpVig)"/>`;
+    let live = "", front = "";
+    if (view === "forward") {
+      // Wheel with the compass in front of it
+      const r = Math.min(.2 * W, 260);
+      s += shipWheel(cx, H + r * .35, r, 12, "#b7bdc3");
+      const cr = 52, ccx = cx, ccy = H - r * .55;
+      s += `<circle cx="${f1(ccx)}" cy="${f1(ccy)}" r="${cr + 12}" fill="url(#cpBlack)"/>`;
+      let card = "";
+      for (let a = 0; a < 360; a += 10) { const rad = a * Math.PI / 180, r1 = cr * (a % 30 ? .84 : .76); card += `M${f1(ccx + Math.sin(rad) * cr * .94)} ${f1(ccy - Math.cos(rad) * cr * .94)}L${f1(ccx + Math.sin(rad) * r1)} ${f1(ccy - Math.cos(rad) * r1)}`; }
+      live = `<circle cx="${f1(ccx)}" cy="${f1(ccy)}" r="${cr}" fill="#0b0d10"/><g data-cp-rose data-cx="${f1(ccx)}" data-cy="${f1(ccy)}"><path d="${card}" stroke="#fff" stroke-width="2"/>` +
+        ["N", "E", "S", "W"].map((t, i) => `<text x="${f1(ccx)}" y="${f1(ccy - cr * .45)}" font-size="16" fill="#fff" text-anchor="middle" transform="rotate(${i * 90} ${f1(ccx)} ${f1(ccy)})">${t}</text>`).join("") +
+        `</g><path d="M${f1(ccx)} ${f1(ccy - cr)}v16" stroke="#e53935" stroke-width="4"/>`;
+    }
+    return { frame: s, live, front, holes: "" };
+  }
+
+  function vesselSvg(kind, sub, view, W) {
+    if (kind === "yacht" || kind === "motorboat") return yachtView(sub, W, view);
+    if (view === "forward") return bridgeFront(sub, W, kind);
+    return bridgeSide(sub, W, kind, view === "aft");
+  }
+
   // ---------- public: draw ----------
-  function svg(kind, view, widthPx, heightPx) {
+  function svg(kind, view, widthPx, heightPx, sub) {
     if (!kind || view === "down") return { frame: "", live: "", front: "" };
     const W = Math.max(500, Math.round(H * (widthPx / Math.max(1, heightPx))));
     const side = view === "left" || view === "right";
     uid = 0;
-    let pal = PAL[kind] || (kind === "turboSingle" ? TP : GA);
+    let pal = PAL[kind] || SHIP_PAL[kind] || (kind === "turboSingle" ? TP : GA);
     if (kind === "heli" || kind === "fighter" || kind === "glider" || kind === "balloon" || kind === "uav") pal = PAL.regional;
     let r = null;
-    if (PAL[kind]) r = side ? deckSide(kind, W) : deckFront(kind, W);
+    if (SHIP_PAL[kind]) r = vesselSvg(kind, sub, view, W);
+    else if (PAL[kind]) r = side ? deckSide(kind, W) : deckFront(kind, W);
     else if (kind === "lightHigh" || kind === "lightLow" || kind === "turboSingle") r = side ? lightSide(kind, W) : lightFront(kind, W);
     else if (kind === "heli") r = side ? heliSide(W) : heliFront(W);
     else if (kind === "fighter") r = side ? fighterSide(W, view) : fighterFront(W);
@@ -675,7 +967,9 @@
   function live(rootEl, d) {
     if (!rootEl || !d) return;
     const hdg = d.hdg == null ? null : ((d.hdg % 360) + 360) % 360;
-    const vals = { alt: d.alt, gs: d.gs, hdg, vs: d.vs };
+    const rotRate = Number(d.rot) || 0;
+    const vals = { alt: d.alt, gs: d.gs, hdg, vs: d.vs, rudder: clamp(rotRate / 2, -35, 35) };
+    const deg3 = (a) => (a == null ? "—" : String(Math.round(((a % 360) + 360) % 360) % 360).padStart(3, "0"));
     const txt = {
       alt: d.onGround ? "GND" : fmtAlt(d.alt),
       gs: d.gs == null ? "—" : String(Math.round(d.gs)),
@@ -684,7 +978,11 @@
       fcuSpd: d.gs == null ? "---" : String(Math.round(d.gs)),
       fcuHdg: hdg == null ? "---" : String(Math.round(hdg) % 360).padStart(3, "0"),
       fcuAlt: d.alt == null ? "-----" : String(Math.max(0, Math.round(d.alt / 1000) * 1000)).padStart(5, "0"),
-      fcuVs: d.vs == null || Math.abs(d.vs) < 150 ? "-----" : `${d.vs > 0 ? "+" : "-"}${String(Math.round(Math.abs(d.vs) / 100)).padStart(2, "0")}00`
+      fcuVs: d.vs == null || Math.abs(d.vs) < 150 ? "-----" : `${d.vs > 0 ? "+" : "-"}${String(Math.round(Math.abs(d.vs) / 100)).padStart(2, "0")}00`,
+      // ships
+      sog1: d.gs == null ? "—" : Number(d.gs).toFixed(1), sog1kn: d.gs == null ? "—" : `${Number(d.gs).toFixed(1)} kn`,
+      cog: deg3(d.cog), cogDeg: d.cog == null ? "—" : `${deg3(d.cog)}°`, hdgDeg: hdg == null ? "—" : `${deg3(hdg)}°`,
+      rotTxt: `${rotRate > 0 ? "+" : ""}${Math.round(rotRate)}°/min`, rotShort: `${rotRate > 0 ? "+" : ""}${Math.round(rotRate)}`
     };
     rootEl.querySelectorAll("[data-cp-txt]").forEach((el) => { const v = txt[el.getAttribute("data-cp-txt")]; if (v != null && el.textContent !== v) el.textContent = v; });
     const bank = Number(d.bank) || 0, pitch = Number(d.pitch) || 0;

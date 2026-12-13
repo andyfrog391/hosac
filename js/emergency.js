@@ -264,7 +264,7 @@
   }
 
   // ---------- 24-hour log in the view, with replay ----------
-  const KIND_ICON = { air: "🚁", sea: "🛟", road: "🚧", bridge: "🌉" };
+  const KIND_ICON = { air: "🚁", sea: "🛟", road: "🚧", bridge: "🌉", weather: "⚠️" };
   let shownLog = null, replayLayer = null, replayTimer = null;
   const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   function dur(ms) { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; }

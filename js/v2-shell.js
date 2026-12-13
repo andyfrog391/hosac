@@ -15,7 +15,7 @@
     aircraftRadiusNightMi: 100,
     circleRadiusKm: 105,
     floodRadiusKm: 12,
-    weatherWarningRadiusKm: 30,
+    weatherWarningRadiusKm: 15,   // warnings this close to their edge give a soft heads-up
     alertSound: true,     // tone when a new alert appears
     uavAlarmMi: 30,       // UAVs nearer than this sound the alarm; all inside the circle are logged
     alertNotify: false,   // desktop notification (needs browser permission)
@@ -44,6 +44,11 @@
       const merged = Object.assign({}, defaultSettings, parsed);
       if (parsed && parsed.circleRadiusKm == null && parsed.aircraftTrackingRadiusKm != null) {
         merged.circleRadiusKm = Number(parsed.aircraftTrackingRadiusKm) || defaultSettings.circleRadiusKm;
+      }
+      // One-time move from the old 30 km default to 15 km (a value you chose yourself is kept).
+      if (parsed && !parsed.wxRadiusV2) {
+        if (Number(parsed.weatherWarningRadiusKm) === 30) merged.weatherWarningRadiusKm = 15;
+        merged.wxRadiusV2 = true;
       }
       return merged;
     } catch (_) {

@@ -1,19 +1,20 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.3
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.4
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) near home
 //   - distress beacons and rescue / patrol boats under way (Open Waters AIS via hosac-ships)
 //   - road closures and accidents nearby, and the Severn crossings (National Highways via hosac-roads)
+//   - Met Office Amber and Red weather warnings that cover home (via hosac-metoffice-warnings)
 // Keeps a 48-hour activity log with tracks (D1 database), and sends Alexa announcements through
 // hosac-notify (which handles quiet hours).
 //
-// Bindings (set by the deploy): DB (D1 "hosac-watch"), AIRCRAFT, SHIPS, ROADS, NOTIFY (service bindings).
+// Bindings (set by the deploy): DB (D1 "hosac-watch"), AIRCRAFT, SHIPS, ROADS, NOTIFY, METOFFICE (service bindings).
 // GET  /activity   →  last 24 h of activity (Horizon only)
 // POST /home       →  { lat, lon, alexaMode } where "home" is, and Settings → Announce on Alexa (all / alarms / off)
 // POST /clear      →  delete finished entries
 // GET  /health     →  last run and what it saw
 
-const VERSION = "0.3";
+const VERSION = "0.4";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_RADIUS_NM = 60;
@@ -70,6 +71,24 @@ function emergencyService(ac) {
   if (/^(SRG|RESCUE)|^CG\d/.test(cs) || /COAST ?GUARD|SEARCH AND RESCUE/.test(op) || /\bSAR\b/.test(desc)) return "Search & rescue";
   return "";
 }
+// Met Office warnings: is home inside the warning polygon?
+function pointInRing(lon, lat, ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = +ring[i][0], yi = +ring[i][1], xj = +ring[j][0], yj = +ring[j][1];
+    if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi) inside = !inside;
+  }
+  return inside;
+}
+function containsPoint(geom, lat, lon) {
+  if (!geom) return false;
+  if (geom.type === "Polygon") return pointInRing(lon, lat, geom.coordinates[0]) && !geom.coordinates.slice(1).some((h) => pointInRing(lon, lat, h));
+  if (geom.type === "MultiPolygon") return geom.coordinates.some((poly) => containsPoint({ type: "Polygon", coordinates: poly }, lat, lon));
+  if (geom.type === "GeometryCollection") return (geom.geometries || []).some((g) => containsPoint(g, lat, lon));
+  return false;
+}
+
 function beaconKind(s) {
   const p = String(s.mmsi).slice(0, 3);
   if (p === "970") return "AIS-SART distress beacon";
@@ -105,11 +124,12 @@ async function watch(env) {
   // for incidents and roadworks), so screens never have to; it stores the result for everyone.
   await Promise.all(["unplanned", "planned"].map((type) =>
     env.ROADS.fetch(new Request(`https://internal/refresh?type=${type}`, { method: "POST", headers: { Origin: ORIGIN } })).then((r) => r.text()).catch(() => null)));
-  const [air, sea, roads, bridges] = await Promise.all([
+  const [air, sea, roads, bridges, metoffice] = await Promise.all([
     safe(getJson(env.AIRCRAFT, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${AIR_RADIUS_NM}`), "aircraft"),
     safe(getJson(env.SHIPS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${SHIP_RADIUS_KM}`), "ships"),
     safe(getJson(env.ROADS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${ROAD_RADIUS_KM}`), "roads"),
-    safe(getJson(env.ROADS, `/bridges`), "bridges")
+    safe(getJson(env.ROADS, `/bridges`), "bridges"),
+    env.METOFFICE ? safe(getJson(env.METOFFICE, `/?lat=${home.lat.toFixed(4)}&lon=${home.lon.toFixed(4)}`), "metoffice") : Promise.resolve(null)
   ]);
 
   const active = [];   // what goes in the activity log
@@ -174,6 +194,27 @@ async function watch(env) {
       speech: `${b.name} closed${dirs.length === 1 ? ` ${dirs[0]}` : ""}${why ? `. ${why}` : ""}.` });
   }
 
+  const warnings = metoffice ? (Array.isArray(metoffice) ? metoffice : (metoffice.warnings || metoffice.features || metoffice.items || [])) : [];
+  for (const f of warnings) {
+    const p0 = (f && f.properties) || f || {};
+    const p = (p0.properties && typeof p0.properties === "object") ? p0.properties : p0;
+    const level = String(p.warningLevel || p.severity || p.level || "");
+    const lv = /red/i.test(level) ? "red" : /amber/i.test(level) ? "amber" : "";
+    if (!lv) continue;
+    const geom = f.geometry || p0.geometry || p.geometry;
+    if (!containsPoint(geom, home.lat, home.lon)) continue;
+    const to = Date.parse(p.validToDate || p.validTo || p.expires || "");
+    if (Number.isFinite(to) && to < now) continue;
+    const from = Date.parse(p.validFromDate || p.validFrom || p.onset || "");
+    const types = (Array.isArray(p.weatherType) ? p.weatherType : [p.weatherType]).filter(Boolean).join(" and ").toLowerCase() || "severe weather";
+    const id = String(p.warningId || f.id || `${lv}-${types}-${p.validFromDate || ""}`);
+    const whenTxt = (t) => new Date(t).toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", hour: "numeric", minute: "2-digit" });
+    // Log it while it's in force; announce it as soon as it's issued.
+    if (!Number.isFinite(from) || from <= now) active.push({ kind: "weather", id, name: `Met Office ${lv} warning`, label: types, lat: home.lat, lon: home.lon, detail: Number.isFinite(to) ? `until ${whenTxt(to)}` : "" });
+    alerts.push({ key: `wxsevere:${id}`, level: "alarm", windowMs: 12 * 3600e3, title: `Met Office ${lv.toUpperCase()} warning: ${types}`,
+      speech: `Met Office ${lv} weather warning for ${types}, covering your area${Number.isFinite(from) && from > now ? `, from ${whenTxt(from)}` : ""}${Number.isFinite(to) ? ` until ${whenTxt(to)}` : ""}.` });
+  }
+
   // ---- activity log ----
   const open = (await env.DB.prepare("SELECT lid, start, last, track, name, label, detail FROM activity WHERE ended = 0").all()).results || [];
   const openBy = new Map(open.map((o) => [o.lid, o]));
@@ -190,7 +231,7 @@ async function watch(env) {
       let track = [];
       try { track = JSON.parse(o.track || "[]"); } catch (_) {}
       const p = track[track.length - 1];
-      if (pt && it.kind !== "road" && it.kind !== "bridge" && (!p || (now - p[2] >= POINT_MIN_MS && kmBetween(p[0], p[1], pt[0], pt[1]) > 0.05))) {
+      if (pt && it.kind !== "road" && it.kind !== "bridge" && it.kind !== "weather" && (!p || (now - p[2] >= POINT_MIN_MS && kmBetween(p[0], p[1], pt[0], pt[1]) > 0.05))) {
         track.push(pt);
         if (track.length > MAX_POINTS) track = track.filter((_, i) => i % 2 === 0 || i === track.length - 1);
       }
@@ -202,7 +243,7 @@ async function watch(env) {
   // Anything open that we didn't see: finished once it's been gone for 10 minutes.
   // (If a feed failed this run, leave its entries alone.)
   const failed = new Set(errors.map((e) => e.split(":")[0]));
-  const kindFeed = { air: "aircraft", sea: "ships", road: "roads", bridge: "bridges" };
+  const kindFeed = { air: "aircraft", sea: "ships", road: "roads", bridge: "bridges", weather: "metoffice" };
   for (const o of openBy.values()) {
     const kind = o.lid.split(":")[0];
     if (failed.has(kindFeed[kind])) continue;

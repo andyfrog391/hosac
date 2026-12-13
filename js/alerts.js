@@ -815,7 +815,9 @@
       furtherDetails,
       description,
       relevance,
-      matchesGps
+      matchesGps,
+      inside: polyHit === true,
+      level: /red/i.test(levelStr) ? "red" : /amber/i.test(levelStr) ? "amber" : /yellow/i.test(levelStr) ? "yellow" : ""
     };
   }
 
@@ -886,7 +888,7 @@
      flood / Met warnings only after 24 h.
      ------------------------------------------------------------------ */
   const ANNOUNCED_KEY = "hosac_alert_announced_v1";
-  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000, ship: 6 * 3600 * 1000, shipsos: 30 * 60 * 1000, road: 12 * 3600 * 1000, bridge: 6 * 3600 * 1000 };
+  const REANNOUNCE_MS = { ac: 30 * 60 * 1000, uav: 30 * 60 * 1000, flood: 24 * 3600 * 1000, wx: 24 * 3600 * 1000, aurora: 6 * 3600 * 1000, ship: 6 * 3600 * 1000, shipsos: 30 * 60 * 1000, road: 12 * 3600 * 1000, bridge: 6 * 3600 * 1000, wxsevere: 12 * 3600 * 1000 };
   let audioCtx = null;
 
   function getAlertPrefs() {
@@ -1014,11 +1016,23 @@
         title: `🌊 ${f.severity || "Flood alert"}`,
         body: [f.eaAreaName || f.riverOrSea || f.description || "Flood alert", f.range].filter(Boolean).join(" · ")
       })),
-      ...metOfficeAlerts.map((w) => ({
-        key: `wx:${w.id}`, kind: "wx", category: "weather", urgent: false,
-        title: `⛈ Met Office ${w.severity ? `${w.severity} ` : ""}warning`,
-        body: [w.weatherType || w.title, w.areas].filter(Boolean).join(" · ") || "Weather warning for your area"
-      })),
+      // Amber and Red warnings covering where you are sound the full alarm and are spoken (and are
+      // announced on Alexa by the round-the-clock watch); Yellow, or ones only nearby, are a soft heads-up.
+      ...metOfficeAlerts.map((w) => {
+        const severe = w.inside && (w.level === "amber" || w.level === "red");
+        const until = w.expires ? new Date(w.expires) : null;
+        const untilTxt = until && !isNaN(until) ? ` until ${until.toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" })}` : "";
+        return severe ? {
+          key: `wxsevere:${w.id}`, kind: "wxsevere", category: "weather", urgent: false, alarm: true,
+          speech: `Met Office ${w.level} weather warning for ${String(w.weatherType || "severe weather").toLowerCase()}, covering your area${untilTxt}.`,
+          title: `${w.level === "red" ? "🟥" : "🟧"} Met Office ${w.level.toUpperCase()} warning — ${w.weatherType || w.title}`,
+          body: [w.inside ? "Covers your area" : w.relevance, untilTxt.trim(), w.areas].filter(Boolean).join(" · ")
+        } : {
+          key: `wx:${w.id}`, kind: "wx", category: "weather", urgent: false,
+          title: `⛈ Met Office ${w.severity ? `${w.severity} ` : ""}warning`,
+          body: [w.weatherType || w.title, w.inside ? "covers your area" : w.relevance, w.areas].filter(Boolean).join(" · ") || "Weather warning for your area"
+        };
+      }),
       ...auroraEvents(),
       ...shipEvents(),
       ...emergencyEvents(),
@@ -1125,7 +1139,7 @@
     if (mode === "off") return;
     // The round-the-clock watch (hosac-watch) announces these itself, even with every screen off,
     // so screens leave them to it while it's running (otherwise the Echo would hear them twice).
-    const watched = /^(ac:|ship-beacon:|ship-sar:|road:|bridge:)/;
+    const watched = /^(ac:|ship-beacon:|ship-sar:|road:|bridge:|wxsevere:)/;
     const watchOn = window.HOSACEmergency && typeof window.HOSACEmergency.watchHealthy === "function" && window.HOSACEmergency.watchHealthy();
     const list = fresh.filter((ev) => (mode === "all" || ev.urgent || ev.alarm) && !(watchOn && watched.test(ev.key))).slice(0, 3);
     for (const ev of list) {
@@ -1169,7 +1183,7 @@
   const BANNER_REPEAT_MS = 60 * 1000;
   const BANNER_MAX_REPEATS = 5;
   const BANNER_COLOURS = {
-    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"], ship: ["#083344", "#22d3ee"], shipsos: ["#450a0a", "#ef4444"], road: ["#431407", "#f97316"], bridge: ["#431407", "#f59e0b"]
+    ac: ["#450a0a", "#ef4444"], uav: ["#2e1065", "#a855f7"], flood: ["#172554", "#3b82f6"], wx: ["#451a03", "#f59e0b"], aurora: ["#052e16", "#22c55e"], ship: ["#083344", "#22d3ee"], shipsos: ["#450a0a", "#ef4444"], road: ["#431407", "#f97316"], bridge: ["#431407", "#f59e0b"], wxsevere: ["#7c2d12", "#f97316"]
   };
   const escHtml = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let bannerEl = null, bannerItems = [], bannerTimer = null, bannerRepeats = 0;

@@ -14,6 +14,14 @@
   const ROAD_ALERT_KM = 25;      // full closures this close raise an alert
   const ACCIDENT_ALERT_KM = 12;  // any accident this close raises an alert
   const VIEW_REFRESH_MS = 10 * 1000;
+  const ACTIVE_KN = 3;
+  // Activity log: everything that counted as active, with tracks, kept for 24 hours.
+  const LOG_KEY = "hosac_emergency_activity_v1";
+  const LOG_KEEP_MS = 24 * 3600 * 1000;
+  const LOG_END_AFTER_MS = 10 * 60 * 1000;   // not seen for 10 min = finished
+  const LOG_POINT_MS = 20 * 1000;            // at most one track point every 20 s
+  const LOG_MAX_POINTS = 360;
+  const BRIDGE_PINS = { m48: [51.612, -2.645], m4: [51.575, -2.70] };
 
   let roads = [];
   let roadsAt = 0;
@@ -105,7 +113,8 @@
     for (const s of window.HOSACShips.ships()) {
       const c = cls ? cls(s) : null;
       if (!c || !(c.cat === "sar" || c.cat === "beacon" || c.cat === "law")) continue;
-      const moving = s.sog != null && s.sog >= 0.5;
+      // 3 kn, the same as the rescue-vessel alert: a moored boat's GPS can wander at half a knot.
+      const moving = s.sog != null && s.sog >= ACTIVE_KN;
       out.push({
         kind: "sea", id: s.mmsi, name: s.name || c.beacon || `MMSI ${s.mmsi}`, label: c.beacon || c.label, beacon: Boolean(c.beacon), moving,
         lat: s.lat, lon: s.lon, km: kmBetween(h.lat, h.lon, s.lat, s.lon),
@@ -133,7 +142,60 @@
     return { air, sea, road, total: air + sea + road };
   }
 
+  // ---------- activity log ----------
+  function loadLog() { try { const v = JSON.parse(localStorage.getItem(LOG_KEY)); return Array.isArray(v) ? v : []; } catch (_) { return []; } }
+  let activity = loadLog();
+  function saveLog() { try { localStorage.setItem(LOG_KEY, JSON.stringify(activity)); } catch (_) {} }
+  function bridgeItems() {
+    const b = window.HOSACTraffic && typeof window.HOSACTraffic.bridges === "function" ? window.HOSACTraffic.bridges() : null;
+    if (!b) return [];
+    return ["m48", "m4"].filter((k) => b[k] && b[k].status !== "open").map((k) => {
+      const d = b[k].directions || {};
+      const dirs = ["eastbound", "westbound"].filter((x) => d[x] === b[k].status);
+      return { kind: "bridge", id: `${k}:${b[k].status}`, name: b[k].name, label: `${b[k].status === "closed" ? "Closed" : "Restricted"}${dirs.length === 1 ? ` ${dirs[0]}` : ""}`,
+        lat: BRIDGE_PINS[k][0], lon: BRIDGE_PINS[k][1], detail: (b[k].now[0] && b[k].now[0].cause) || "" };
+    });
+  }
+  function activeItems() {
+    return [
+      ...airItems(),
+      ...seaItems().filter((s) => s.beacon || s.moving),
+      ...roadItems().filter((r) => r.km <= 30 && (r.closed || /accident/i.test(r.label))),
+      ...bridgeItems()
+    ];
+  }
+  function recordActivity() {
+    const now = Date.now();
+    let changed = false;
+    for (const it of activeItems()) {
+      const lid = `${it.kind}:${it.id}`;
+      let e = activity.find((x) => x.lid === lid && !x.ended);
+      if (!e) {
+        e = { lid, kind: it.kind, name: it.name, label: it.label, detail: it.detail || "", start: now, last: now, track: [] };
+        activity.unshift(e);
+      }
+      e.last = now;
+      e.name = it.name || e.name;
+      e.label = it.label || e.label;
+      if (it.detail) e.detail = it.detail;
+      if (Number.isFinite(it.lat) && Number.isFinite(it.lon)) {
+        const p = e.track[e.track.length - 1];
+        const moved = !p || kmBetween(p[0], p[1], it.lat, it.lon) > 0.05;
+        if (!p || (now - p[2] >= LOG_POINT_MS && moved)) {
+          e.track.push([+it.lat.toFixed(5), +it.lon.toFixed(5), now]);
+          if (e.track.length > LOG_MAX_POINTS) e.track = e.track.filter((_, i) => i % 2 === 0 || i === e.track.length - 1);
+        }
+      }
+      changed = true;
+    }
+    for (const e of activity) if (!e.ended && now - e.last > LOG_END_AFTER_MS) { e.ended = true; changed = true; }
+    const before = activity.length;
+    activity = activity.filter((e) => now - e.last < LOG_KEEP_MS).slice(0, 80);
+    if (changed || activity.length !== before) saveLog();
+  }
+
   function publish() {
+    try { recordActivity(); } catch (_) {}
     const c = activeCount();
     const val = document.getElementById("alert-summary-local");
     if (val) val.textContent = c.total ? `${c.total} Active` : "Quiet";
@@ -193,9 +255,74 @@
     if (!roadsAt || Date.now() - roadsAt > ROADS_POLL_MS) pollRoads();
   }
 
+  // ---------- 24-hour log in the view, with replay ----------
+  const KIND_ICON = { air: "🚁", sea: "🛟", road: "🚧", bridge: "🌉" };
+  let shownLog = null, replayLayer = null, replayTimer = null;
+  const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  function dur(ms) { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; }
+  function logSectionHtml() {
+    const rows = activity.map((e, i) => {
+      const live = !e.ended;
+      return `<div style="display:flex;gap:8px;align-items:center;border-bottom:1px solid #1e293b;padding:7px 4px;${shownLog === e.lid ? "background:#1e293b;" : ""}">
+        <span style="font-size:14px;">${KIND_ICON[e.kind] || "•"}</span>
+        <button type="button" data-emg-log="${i}" style="flex:1 1 auto;min-width:0;text-align:left;background:none;border:0;color:inherit;font:inherit;cursor:pointer;padding:0;">
+          <span style="display:block;font-weight:700;">${esc(e.name)} <span style="font-weight:600;color:#94a3b8;">· ${esc(e.label)}</span></span>
+          <span style="display:block;color:#94a3b8;font-size:12px;">${hhmm(e.start)}–${live ? "now" : hhmm(e.last)} (${dur(e.last - e.start)})${live ? ` · <span style="color:#fb923c;">ongoing</span>` : ""}${e.track.length > 1 ? ` · ${e.track.length} track points` : ""}</span>
+        </button>
+        ${e.track.length > 1 ? `<button type="button" data-emg-replay="${i}" style="${BTN}padding:4px 9px;">▶ Replay</button>` : ""}
+      </div>`;
+    }).join("");
+    return `<h3 style="margin:14px 0 4px;font-size:13px;letter-spacing:0.04em;color:#f8fafc;">📼 Last 24 hours <span style="color:#94a3b8;font-weight:600;">(${activity.length})</span>
+        ${activity.length ? `<button type="button" data-emg-clearlog="1" style="${BTN}padding:2px 8px;font-size:11px;float:right;">Clear</button>` : ""}</h3>
+      ${rows || `<p style="margin:2px 0 8px;color:#64748b;font-size:12px;">Nothing recorded yet. Everything that counts as active (emergency aircraft, rescue boats on the move, distress beacons, nearby closures and accidents, Severn bridge closures) is logged here with its track.</p>`}
+      <p style="margin:2px 0 8px;color:#64748b;font-size:11px;">Recorded while this screen is running. Tap an entry to show its track on the map.</p>`;
+  }
+  function showLog(i, replay) {
+    const e = activity[i];
+    if (!e || !map) return;
+    clearInterval(replayTimer);
+    replayTimer = null;
+    shownLog = e.lid;
+    if (!replayLayer) replayLayer = L.layerGroup().addTo(map);
+    replayLayer.clearLayers();
+    const pts = e.track.map((p) => [p[0], p[1]]);
+    if (pts.length > 1) {
+      L.polyline(pts, { color: "#fde68a", weight: 4, opacity: 0.9 }).addTo(replayLayer);
+      L.circleMarker(pts[0], { radius: 6, color: "#0f172a", weight: 2, fillColor: "#22c55e", fillOpacity: 1 }).bindTooltip(`Start ${hhmm(e.track[0][2])}`).addTo(replayLayer);
+      L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#0f172a", weight: 2, fillColor: "#ef4444", fillOpacity: 1 }).bindTooltip(`${e.ended ? "End" : "Latest"} ${hhmm(e.track[e.track.length - 1][2])}`).addTo(replayLayer);
+      map.fitBounds(pts, { padding: [40, 40], maxZoom: 13 });
+    } else if (pts.length === 1) {
+      L.circleMarker(pts[0], { radius: 8, color: "#0f172a", weight: 2, fillColor: "#fde68a", fillOpacity: 1 }).addTo(replayLayer);
+      map.setView(pts[0], 12);
+    }
+    if (replay && pts.length > 1) {
+      // Play the whole trip in about 20 seconds, with the clock time shown on the marker.
+      const t0 = e.track[0][2], t1 = e.track[e.track.length - 1][2];
+      const m = L.marker(pts[0], { icon: L.divIcon({ className: "hosac-emg-icon", html: `<div style="width:26px;height:26px;border-radius:50%;background:#fde68a;border:2px solid #0f172a;display:flex;align-items:center;justify-content:center;font-size:14px;">${KIND_ICON[e.kind] || "•"}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
+        .bindTooltip("", { permanent: true, direction: "top", offset: [0, -14] }).addTo(replayLayer);
+      const started = Date.now(), PLAY_MS = 20000;
+      replayTimer = setInterval(() => {
+        const f = Math.min(1, (Date.now() - started) / PLAY_MS);
+        const t = t0 + f * (t1 - t0);
+        let k = 0;
+        while (k < e.track.length - 2 && e.track[k + 1][2] < t) k++;
+        const a = e.track[k], b = e.track[k + 1];
+        const g = b[2] > a[2] ? Math.min(1, Math.max(0, (t - a[2]) / (b[2] - a[2]))) : 1;
+        m.setLatLng([a[0] + (b[0] - a[0]) * g, a[1] + (b[1] - a[1]) * g]);
+        m.setTooltipContent(hhmm(t));
+        if (f >= 1) { clearInterval(replayTimer); replayTimer = null; }
+      }, 100);
+    }
+    paint();
+  }
+
   function stop() {
     clearInterval(viewTimer);
     viewTimer = null;
+    clearInterval(replayTimer);
+    replayTimer = null;
+    replayLayer = null;
+    shownLog = null;
     if (root) root.removeEventListener("click", onClick);
     if (map) { try { map.remove(); } catch (_) {} }
     map = layer = null;
@@ -240,8 +367,9 @@
         : `England's motorways and major A-roads only (not Welsh or local roads). ${roadsAt ? `Updated ${ago(roadsAt)}.` : ""} ${esc(attribution)}.`;
       list.innerHTML =
         section("🚁 In the air", air, "No air ambulance, police or rescue aircraft in range.", "Air ambulance, police and search-and-rescue aircraft by callsign or UK squawk code, plus any aircraft emergency squawk.") +
-        section("🛟 On the water", sea, "No rescue or patrol vessels showing.", "Lifeboats moored at their station are listed but don't count as active.") +
-        section("🚧 On the roads", road, roadsError ? "—" : `No unplanned incidents within ${ROADS_RADIUS_KM} km.`, roadsNote);
+        section("🛟 On the water", sea, "No rescue or patrol vessels showing.", `Rescue boats count as active when moving at ${ACTIVE_KN} knots or more; boats on their moorings are listed but don't count.`) +
+        section("🚧 On the roads", road, roadsError ? "—" : `No unplanned incidents within ${ROADS_RADIUS_KM} km.`, roadsNote) +
+        logSectionHtml();
     }
     if (map && layer) {
       layer.clearLayers();
@@ -267,6 +395,19 @@
   }
 
   function onClick(e) {
+    const lg = e.target.closest("[data-emg-log],[data-emg-replay],[data-emg-clearlog]");
+    if (lg) {
+      if (lg.hasAttribute("data-emg-clearlog")) {
+        activity = activity.filter((x) => !x.ended);
+        saveLog();
+        if (replayLayer) replayLayer.clearLayers();
+        shownLog = null;
+        paint();
+        return;
+      }
+      showLog(Number(lg.getAttribute("data-emg-log") ?? lg.getAttribute("data-emg-replay")), lg.hasAttribute("data-emg-replay"));
+      return;
+    }
     const ac = e.target.closest("[data-emg-ac]");
     if (ac) {
       e.preventDefault();
@@ -285,8 +426,9 @@
     layer.eachLayer((m) => { if (m._emgKey === key && m.openPopup) m.openPopup(); });
   }
 
-  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads };
+  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity };
   window.addEventListener("hosac:ships", publish);
+  window.addEventListener("hosac:traffic", publish);
   window.addEventListener("hosac:refresh-all", () => pollRoads());
   window.addEventListener("hosac:location-updated", () => setTimeout(pollRoads, 4000));
   setInterval(publish, 15 * 1000); // aircraft change all the time

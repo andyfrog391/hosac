@@ -457,7 +457,7 @@
           iconSize: [26, 26], iconAnchor: [13, 13]
         });
         const m = L.marker([it.lat, it.lon], { icon, zIndexOffset: it.emg || it.beacon ? 1000 : 0 })
-          .bindPopup(`<b>${esc(it.name)}</b><br>${esc(it.label)}<br><span style="color:#64748b">${esc(it.detail || "")}</span>${it.comment ? `<br>${esc(it.comment)}` : ""}${it.kind === "air" && it.hex ? `<br><a href="#" data-emg-ac="${esc(it.hex)}">Open aircraft card</a>` : ""}`);
+          .bindPopup(`<b>${esc(it.name)}</b><br>${esc(it.label)}<br><span style="color:#64748b">${esc(it.detail || "")}</span>${it.comment ? `<br>${esc(it.comment)}` : ""}${it.kind === "air" && it.hex ? `<br><a href="#" data-emg-ac="${esc(it.hex)}">Open aircraft card</a>` : ""}${window.HorizonAI ? `<br>${window.HorizonAI.linkHtml({ mode: "event", kind: it.kind === "air" ? "aircraft" : it.kind === "sea" ? "ship" : "road", id: String(it.id), title: it.name, facts: { name: it.name, what: it.label, detail: it.detail, comment: it.comment, distanceKm: it.km != null ? Number(it.km).toFixed(1) : "", position: `${Number(it.lat).toFixed(3)}, ${Number(it.lon).toFixed(3)}` } })}` : ""}`);
         m._emgKey = `${it.kind}:${it.id}`;
         m.addTo(layer);
       }
@@ -502,7 +502,7 @@
     layer.eachLayer((m) => { if (m._emgKey === key && m.openPopup) m.openPopup(); });
   }
 
-  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity, watchHealthy, syncPrefs: () => syncPrefs(true), getWatchHome, setWatchHome, setPassphrase, hasPassphrase, kmFromHere: (lat, lon) => { const h = home(); return kmBetween(h.lat, h.lon, lat, lon); } };
+  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity, watchHealthy, log: () => shownActivity(), syncPrefs: () => syncPrefs(true), getWatchHome, setWatchHome, setPassphrase, hasPassphrase, kmFromHere: (lat, lon) => { const h = home(); return kmBetween(h.lat, h.lon, lat, lon); } };
   setTimeout(() => { syncPrefs(); pollWatch(); }, 8000);
   setInterval(pollWatch, 2 * 60 * 1000);
   window.addEventListener("hosac:ships", publish);

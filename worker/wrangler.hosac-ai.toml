@@ -1,0 +1,15 @@
+# Horizon AI notes (Gemini). No public address: reached only through hosac-watch.
+name = "hosac-ai"
+main = "ai-worker.js"
+compatibility_date = "2026-12-13"
+workers_dev = false
+
+[[kv_namespaces]]
+binding = "AI_KV"
+id = "e9d1cd4fd195419481c7a31cbcfa6c39"   # hosac-ai-cache
+
+[observability]
+enabled = true
+
+# Secret (Workers & Pages → hosac-ai → Settings → Variables and Secrets):
+#   GEMINI_API_KEY  — from Google AI Studio (aistudio.google.com → Get API key)

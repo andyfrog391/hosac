@@ -33,5 +33,9 @@ service = "hosac-notify"
 binding = "METOFFICE"
 service = "hosac-metoffice-warnings"
 
+[[services]]
+binding = "AI"
+service = "hosac-ai"
+
 [observability]
 enabled = true

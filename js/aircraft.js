@@ -2920,6 +2920,27 @@
 
         const dist = Number(distMiles);
         set("dist", Number.isFinite(dist) ? `${dist < 10 ? dist.toFixed(1) : Math.round(dist)} mi` : "—");
+
+        // Gemini note: "What's going on?" for emergency / police / air ambulance / SAR aircraft,
+        // otherwise "About this aircraft" (one note per type and operator, kept 30 days).
+        if (window.HorizonAI) {
+            const svc = getEmergencyService(ac);
+            const emg = isEmergency(ac);
+            const operator = ac.ownOp || airline || "";
+            const facts = {
+                callsign, registration: ac.r, type, typeCode: ac.t, operator,
+                role: emg ? `Emergency squawk ${ac.squawk}` : svc || (isMilitary(ac) ? "Military" : ""),
+                squawk: ac.squawk,
+                altitudeFt: ac.alt_baro, speedKt: Number.isFinite(kts) ? Math.round(kts) : "",
+                distanceMiles: Number.isFinite(dist) ? dist.toFixed(1) : "",
+                position: Number.isFinite(Number(ac.lat)) ? `${Number(ac.lat).toFixed(3)}, ${Number(ac.lon).toFixed(3)}` : "",
+                route: route && route.from && route.to ? `${route.from.name || route.from.code || ""} to ${route.to.name || route.to.code || ""}` : ""
+            };
+            const spec = (svc || emg)
+                ? { mode: "event", kind: "aircraft", id: String(ac.hex || callsign), title: callsign, facts }
+                : { mode: "about", kind: "aircraft", id: `${ac.t || type || "unknown"}|${operator || (isMilitary(ac) ? "military" : "")}`.slice(0, 80), title: [type, operator].filter(Boolean).join(" · ") || callsign, facts };
+            window.HorizonAI.attach(el.querySelector(".acx-pop-actions"), spec, "acx-pop-btn");
+        }
     }
 
     function acxSetPopupPhoto(el, photo, ac) {

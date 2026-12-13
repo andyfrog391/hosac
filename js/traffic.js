@@ -182,6 +182,7 @@
         <div style="display:flex;align-items:center;gap:8px;"><span style="width:12px;height:12px;border-radius:50%;background:${s.color};box-shadow:0 0 8px ${s.color};"></span>
           <span style="font-weight:800;font-size:15px;">${esc(b.name)}</span><span style="margin-left:auto;font-weight:800;color:${s.color};">${s.label.toUpperCase()}</span></div>
         <div style="margin-top:6px;display:grid;gap:2px;font-size:13px;">${dirLine("eastbound")}${dirLine("westbound")}</div>
+        ${b.status !== "open" && window.HorizonAI ? `<div style="margin-top:8px;">${window.HorizonAI.buttonHtml({ mode: "event", kind: "bridge", id: `${key}:${b.status}:${new Date().toISOString().slice(0, 10)}`, title: b.name, facts: { bridge: b.name, status: b.status, directions: b.directions, reasons: (b.now || []).map((x) => [x.cause, x.full ? "full closure" : (x.lanes || []).join(", "), x.end ? `until ${x.end}` : ""].filter(Boolean).join(", ")).join("; ") } }, "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;")}</div>` : ""}
         ${next ? `<div style="margin-top:6px;font-size:12px;color:#fde68a;">Planned: ${next.full ? "closed" : "lane closures"} ${next.direction !== "both" ? (next.direction === "eastbound" ? "→ England " : "→ Wales ") : ""}${when(next.start)}${next.end ? `–${tm(next.end)}` : ""}${next.cause ? ` · ${esc(next.cause)}` : ""}</div>` : ""}
       </div>`;
   }
@@ -225,7 +226,7 @@
         if (it.line && it.line.length > 1) L.polyline(it.line, { color: c, weight: it.planned ? 4 : 6, opacity: 0.85, dashArray: it.planned ? "6 6" : null }).addTo(layer);
         const m = L.marker([it.lat, it.lon], {
           icon: L.divIcon({ className: "hosac-emg-icon", html: `<div style="width:22px;height:22px;border-radius:5px;background:${c};border:2px solid #0f172a;display:flex;align-items:center;justify-content:center;font-size:12px;">${it.planned ? "🦺" : "🚧"}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] })
-        }).bindPopup(`<b>${esc([it.road, it.direction].filter(Boolean).join(" "))}</b><br>${esc(it.where || "")}<br>${esc(it.fullClosure ? "Closed" : "Lane closures")}${it.cause ? ` · ${esc(it.cause)}` : ""}${it.planned ? `<br>${esc(when(it.start))}${it.end ? `–${esc(when(it.end))}` : ""}` : ""}`);
+        }).bindPopup(`<b>${esc([it.road, it.direction].filter(Boolean).join(" "))}</b><br>${esc(it.where || "")}<br>${esc(it.fullClosure ? "Closed" : "Lane closures")}${it.cause ? ` · ${esc(it.cause)}` : ""}${it.planned ? `<br>${esc(when(it.start))}${it.end ? `–${esc(when(it.end))}` : ""}` : ""}${!it.planned && window.HorizonAI ? `<br>${window.HorizonAI.linkHtml({ mode: "event", kind: "road", id: String(it.id), title: [it.road, it.direction].filter(Boolean).join(" "), facts: { road: it.road, direction: it.direction, where: it.where, closure: it.fullClosure ? "full closure" : "lane closures", cause: it.cause, since: it.start, comment: it.comment } })}` : ""}`);
         m._trfId = it.id;
         m.addTo(layer);
       }

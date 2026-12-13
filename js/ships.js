@@ -643,6 +643,13 @@
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
         ${isTr ? `<button type="button" data-sstop="1" style="${BTN}${BTN_ON}">🎯 Tracking</button>` : `<button type="button" data-strack="${esc(s.mmsi)}" style="${BTN}">🎯 Track</button>`}
         ${isSaved ? "" : `<button type="button" data-ssave="${esc(s.mmsi)}" style="${BTN}">☆ Save</button>`}
+        ${window.HorizonAI ? window.HorizonAI.buttonHtml((() => {
+          const cat = catOf(s);
+          const facts = { name: s.name, type: c.label, beacon: bk, flag: s.flag, status: moving(s) ? `under way ${s.sog.toFixed(1)} kn` : (navText(s) || "stopped"), destination: s.dest, sizeM: s.len ? `${Math.round(s.len)} x ${s.beam ? Math.round(s.beam) : "?"}` : "", imo: s.imo, mmsi: s.mmsi, callsign: s.callsign, distanceKm: km.toFixed(1), position: `${Number(s.lat).toFixed(3)}, ${Number(s.lon).toFixed(3)}` };
+          return (cat === "sar" || cat === "beacon" || cat === "law")
+            ? { mode: "event", kind: "ship", id: String(s.mmsi), title: title(s), facts }
+            : { mode: "about", kind: "ship", id: String(s.imo || s.mmsi), title: title(s), facts };
+        })(), BTN) : ""}
         <a href="https://www.vesselfinder.com/vessels/details/${esc(s.imo || s.mmsi)}" target="_blank" rel="noopener" style="${BTN}text-decoration:none;" title="Photos and voyage history">📷 VesselFinder ↗</a>
       </div>`;
     if (!d) getDetails(selected).then(() => { if (root) paintCard(); });

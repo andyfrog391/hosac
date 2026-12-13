@@ -1,4 +1,4 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.6
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.7
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) near home
@@ -9,7 +9,7 @@
 // hosac-notify (which handles quiet hours). hosac-notify has no public address: screens reach
 // Alexa through this Worker.
 //
-// Bindings (set by the deploy): DB (D1 "hosac-watch"), AIRCRAFT, SHIPS, ROADS, NOTIFY, METOFFICE (service bindings).
+// Bindings (set by the deploy): DB (D1 "hosac-watch"), AIRCRAFT, SHIPS, ROADS, NOTIFY, METOFFICE, AI (service bindings).
 // Secret: HORIZON_KEY, the passphrase. Every endpoint except /health needs it in the
 // X-Horizon-Key header (screens keep it in Settings). Without the secret set, they all refuse.
 // GET  /activity   →  last 24 h of activity
@@ -18,11 +18,12 @@
 //                     { setHome: true, lat, lon } only from the "Set watch home" button
 // POST /notify     →  passed on to hosac-notify (a screen's own alert)
 // POST /test       →  Alexa test, via hosac-notify
+// POST /ai/explain, /ai/briefing, GET /ai/usage  →  passed on to hosac-ai (Gemini notes)
 // POST /clear      →  delete finished entries
 // POST /run        →  run a check now
 // GET  /health     →  last run and what it saw (no passphrase needed; no locations in it)
 
-const VERSION = "0.6";
+const VERSION = "0.7";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_RADIUS_NM = 60;
@@ -358,6 +359,15 @@ export default {
     if ((url.pathname === "/notify" || url.pathname === "/test") && request.method === "POST") {
       const body = await request.text();
       const res = await env.NOTIFY.fetch(new Request(`https://internal${url.pathname}`, { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/json" }, body: body.slice(0, 4000) }));
+      return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin, Vary: "Origin" } });
+    }
+    // Gemini notes (hosac-ai, which has no public address).
+    if (/^\/ai\/(explain|briefing|usage)$/.test(url.pathname) && env.AI) {
+      const sub = url.pathname.slice(3);
+      const init = request.method === "POST"
+        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: (await request.text()).slice(0, 12000) }
+        : { method: "GET" };
+      const res = await env.AI.fetch(new Request(`https://internal${sub}`, init));
       return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin, Vary: "Origin" } });
     }
     if (url.pathname === "/home" && request.method === "GET") {

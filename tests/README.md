@@ -7,6 +7,7 @@ real data services; they use fake replies.
 |---|---|
 | `node tests/watch.test.mjs` | hosac-watch: passphrase, home only moves with "Set watch home", Alexa proxy, Met Office Amber/Red alarms (and Amber → Red re-alert), the 07:00 overnight round-up |
 | `node tests/roads.test.mjs` | hosac-roads: refresh only when due, unchanged lists not rewritten, roadworks hourly, origin lock |
+| `node tests/ai.test.mjs` | hosac-ai: answers kept (no repeat Gemini calls), unknown model falls back, daily cap |
 | `python3 tests/smoke.py` | Loads the dashboard with every feed cut off and reports any script errors (needs Playwright and `python3 -m http.server 8765` running in the repo folder) |
 
 Node 22 or later (the watch test uses `node:sqlite` as a stand-in for D1).

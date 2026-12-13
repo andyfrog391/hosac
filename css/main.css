@@ -936,3 +936,23 @@ body.night-mode #trf-map .leaflet-tile-pane {
   .hosac-traffic-body { flex-direction: column; overflow-y: auto; }
   #trf-bridges { grid-template-columns: 1fr !important; }
 }
+
+/* ---- Gemini notes (js/ai.js) ---- */
+.hz-ai-btn { cursor: pointer; }
+.acx-pop-actions { flex-wrap: wrap; }
+.acx-pop-actions .hz-ai-btn { flex: 1 1 100%; }
+.hz-ai-link { color: #67e8f9; font-weight: 600; text-decoration: none; }
+.hz-ai-panel { position: fixed; inset: 0; z-index: 3200; background: rgba(2, 6, 23, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.hz-ai-card { width: min(520px, 100%); max-height: 80vh; overflow: auto; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 12px; padding: 12px 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+.hz-ai-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 8px; }
+.hz-ai-head span { color: #94a3b8; font-size: 13px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hz-ai-x { background: none; border: 1px solid #475569; color: #e2e8f0; border-radius: 6px; padding: 2px 9px; cursor: pointer; }
+.hz-ai-body { font-size: 15px; line-height: 1.45; white-space: pre-wrap; }
+.hz-ai-body.is-problem { color: #fca5a5; }
+.hz-ai-foot { margin-top: 10px; font-size: 11px; color: #94a3b8; display: grid; gap: 3px; }
+.hz-ai-foot a { color: #67e8f9; }
+.hz-brief { position: fixed; left: 12px; bottom: 12px; z-index: 2800; width: min(420px, calc(100% - 24px)); background: rgba(15, 23, 42, 0.96); color: #e2e8f0; border: 1px solid #f59e0b; border-radius: 12px; padding: 10px 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); }
+.hz-brief-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; color: #fde68a; }
+.hz-brief-x { background: none; border: 1px solid #475569; color: #e2e8f0; border-radius: 6px; padding: 2px 9px; cursor: pointer; }
+.hz-brief-line { font-size: 14px; line-height: 1.4; margin: 3px 0; }
+.hz-brief-foot { margin-top: 6px; font-size: 11px; color: #94a3b8; }

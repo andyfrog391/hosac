@@ -139,6 +139,7 @@
       ships: { status: "cached", detail: "Awaiting ship data", updatedAt: null },
       roads: { status: "cached", detail: "Awaiting road data", updatedAt: null },
       alexa: { status: "idle", detail: "Waiting for the first alert", updatedAt: null },
+      watch: { status: "cached", detail: "Awaiting the watch", updatedAt: null },
       satellites: { status: "idle", detail: "Loads with Live Sky", updatedAt: null },
       rail: { status: "idle", detail: "Loads when the Transport board is open", updatedAt: null }
     };
@@ -184,6 +185,7 @@
     ships: "Ships (Open Waters AIS)",
     roads: "Road incidents (National Highways)",
     alexa: "Alexa announcements (Voice Monkey)",
+    watch: "Round-the-clock watch (Cloudflare)",
     aurora: "Aurora (AuroraWatch UK / NOAA)",
     satellites: "Satellite Data (CelesTrak)",
     radar: "Rain Radar",
@@ -640,7 +642,7 @@
               <div style="margin-top:6px;">
                 ${pts > 0
                   ? `<button type="button" class="v2-uav-replay-btn" style="${ACTION_BTN_STYLE}" data-uav-id="${escapeHtml(item.id)}">▶ Replay track</button> <small style="opacity:0.7;">${pts} position${pts === 1 ? "" : "s"}</small>`
-                  : `<small style="opacity:0.7;">No track saved (logged before HOSAC recorded tracks)</small>`}
+                  : `<small style="opacity:0.7;">No track saved (logged before Horizon recorded tracks)</small>`}
               </div>
             </div>`;
         }).join("")
@@ -1523,6 +1525,7 @@
     document.getElementById("opt-alexa-mode")?.addEventListener("change", (e) => {
       state.settings.alexaMode = ["all", "alarms", "off"].includes(e.target.value) ? e.target.value : "all";
       saveSettings();
+      try { if (window.HOSACEmergency && window.HOSACEmergency.syncPrefs) window.HOSACEmergency.syncPrefs(); } catch (_) {}
     });
     document.getElementById("v2-test-alexa-btn")?.addEventListener("click", async (e) => {
       e.preventDefault();
@@ -1602,7 +1605,7 @@
       traffic: "Traffic · Severn crossings & roads"
     };
 
-    return titles[overlayName] || "HOSAC V2";
+    return titles[overlayName] || "Horizon";
   }
 
   function renderOverlay(overlayName, category) {

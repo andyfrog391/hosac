@@ -1109,7 +1109,7 @@
       // One notification per new alert, capped so a burst of flood areas doesn't flood the desktop.
       fresh.slice(0, 3).forEach((ev) => showNotification(ev.title, ev.body, ev.key, ev.category, ev.urgent));
       if (fresh.length > 3) {
-        showNotification(`+${fresh.length - 3} more new alerts`, "Open HOSAC Alerts for details", "hosac-more", "all", false);
+        showNotification(`+${fresh.length - 3} more new alerts`, "Open Horizon Alerts for details", "hosac-more", "all", false);
       }
     }
   }
@@ -1123,7 +1123,11 @@
   function sendToAlexa(fresh, prefs) {
     const mode = prefs.alexaMode || "all";
     if (mode === "off") return;
-    const list = fresh.filter((ev) => mode === "all" || ev.urgent || ev.alarm).slice(0, 3);
+    // The round-the-clock watch (hosac-watch) announces these itself, even with every screen off,
+    // so screens leave them to it while it's running (otherwise the Echo would hear them twice).
+    const watched = /^(ac:|ship-beacon:|ship-sar:|road:|bridge:)/;
+    const watchOn = window.HOSACEmergency && typeof window.HOSACEmergency.watchHealthy === "function" && window.HOSACEmergency.watchHealthy();
+    const list = fresh.filter((ev) => (mode === "all" || ev.urgent || ev.alarm) && !(watchOn && watched.test(ev.key))).slice(0, 3);
     for (const ev of list) {
       fetch(`${NOTIFY_URL}/notify`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -1253,11 +1257,11 @@
     const prefs = getAlertPrefs();
     // The Test button click itself unlocks audio; playTone queues the tone until the resume completes.
     playTone(true);
-    const test = { key: "test", kind: "uav", category: "uav", alarm: false, title: "🛸 Test alert", body: "This is how a UAV or aircraft emergency will appear", speech: "HOSAC test alert." };
+    const test = { key: "test", kind: "uav", category: "uav", alarm: false, title: "🛸 Test alert", body: "This is how a UAV or aircraft emergency will appear", speech: "Test alert." };
     showAlertBanner([test]);
     wakeAndSpeak([Object.assign({}, test, { alarm: true })], prefs);
     if (prefs.notify) {
-      showNotification("✈ Test alert — HOSAC", "This is how a new aircraft emergency will be announced.", "hosac-test", "all", false);
+      showNotification("✈ Test alert — Horizon", "This is how a new aircraft emergency will be announced.", "hosac-test", "all", false);
     }
   }
   window.testAlertSignal = testAlertSignal;

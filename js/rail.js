@@ -116,12 +116,12 @@
       const crs = chosenCrs();
       return `<div style="padding:12px;border:1px dashed #475569;border-radius:8px;color:#cbd5e1;font-size:12px;line-height:1.5;">
         ${notSetUp
-          ? `<b style="color:#fbbf24;">Live departures aren't switched on yet.</b><br>They need HOSAC's rail worker (hosac-rail) with a Realtime Trains token or a National Rail data key. Until then, use the National Rail board:`
+          ? `<b style="color:#fbbf24;">Live departures aren't switched on yet.</b><br>They need Horizon's rail worker (hosac-rail) with a Realtime Trains token or a National Rail data key. Until then, use the National Rail board:`
           : lastError === "bad-key"
-            ? `<b style="color:#f87171;">The train data service refused HOSAC's key.</b><br>Check the RTT_TOKEN / RDM_LDB_KEY secret on the hosac-rail worker. Meanwhile:`
+            ? `<b style="color:#f87171;">The train data service refused Horizon's key.</b><br>Check the RTT_TOKEN / RDM_LDB_KEY secret on the hosac-rail worker. Meanwhile:`
             : lastError === "rate-limited"
-            ? `<b style="color:#fbbf24;">Too many requests to the train data service this hour.</b> HOSAC will try again shortly. Meanwhile:`
-            : `<b style="color:#f87171;">Couldn't get live departures just now.</b> HOSAC will try again in a minute. Meanwhile:`}
+            ? `<b style="color:#fbbf24;">Too many requests to the train data service this hour.</b> Horizon will try again shortly. Meanwhile:`
+            : `<b style="color:#f87171;">Couldn't get live departures just now.</b> Horizon will try again in a minute. Meanwhile:`}
         <div style="margin-top:8px;"><a href="https://www.nationalrail.co.uk/live-trains/departures/${esc(crs.toLowerCase())}/" target="_blank" rel="noopener" style="${BTN}">National Rail departures ↗</a></div>
       </div>`;
     }

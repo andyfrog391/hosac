@@ -387,7 +387,7 @@
         ${row("Sky", dark)}
         ${row("Cloud cover", a.cloud != null ? `${Math.round(a.cloud)}%${a.raining ? " · raining" : ""}` : null)}
         ${row("Updated", a.fetchedAt ? new Date(a.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null)}
-        <div style="margin-top:6px;font-size:11px;color:#94a3b8;">Forecast: NOAA Space Weather Prediction Center (OVATION model, next ~30 min; Kp index). HOSAC alerts you when it could be seen from here: dark, not overcast, and strong enough activity.</div>
+        <div style="margin-top:6px;font-size:11px;color:#94a3b8;">Forecast: NOAA Space Weather Prediction Center (OVATION model, next ~30 min; Kp index). Horizon alerts you when it could be seen from here: dark, not overcast, and strong enough activity.</div>
       </div>
     `;
   }

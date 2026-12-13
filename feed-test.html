@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>HOSAC aircraft feed test</title>
+<title>Horizon aircraft feed test</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; padding: 18px; background: #0b1220; color: #e2e8f0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -24,7 +24,7 @@
 </head>
 <body>
   <h1>Aircraft feed test</h1>
-  <p>Checks which free aircraft data sources answer when this device asks them directly (not through HOSAC's Cloudflare Worker).
+  <p>Checks which free aircraft data sources answer when this device asks them directly (not through Horizon's Cloudflare Worker).
      Run it on the tablet, then tap <b>Copy results</b> and paste them to Claude.</p>
   <div id="where">Location: finding…</div>
   <div>
@@ -51,7 +51,7 @@
         const d = RADIUS_NM / 60, e = RADIUS_NM / (60 * Math.cos(lat * Math.PI / 180));
         return `https://opensky-network.org/api/states/all?lamin=${(lat - d).toFixed(3)}&lamax=${(lat + d).toFixed(3)}&lomin=${(lon - e).toFixed(3)}&lomax=${(lon + e).toFixed(3)}`;
       } },
-    { name: "HOSAC Worker (for comparison)", url: () => `https://aircraft.andrew-froggatt01.workers.dev/lat/${lat.toFixed(2)}/lon/${lon.toFixed(2)}/dist/${RADIUS_NM}` }
+    { name: "Horizon Worker (for comparison)", url: () => `https://aircraft.andrew-froggatt01.workers.dev/lat/${lat.toFixed(2)}/lon/${lon.toFixed(2)}/dist/${RADIUS_NM}` }
   ];
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -113,7 +113,7 @@
   }
 
   function resultsText() {
-    const lines = [`HOSAC feed test ${new Date().toISOString()} — ${where} (${lat.toFixed(3)}, ${lon.toFixed(3)}), ${navigator.userAgent}`];
+    const lines = [`Horizon feed test ${new Date().toISOString()} — ${where} (${lat.toFixed(3)}, ${lon.toFixed(3)}), ${navigator.userAgent}`];
     sources.forEach((s, i) => {
       const r = results[i];
       lines.push(r && !r.pending ? `${s.name}: ${r.verdict}; aircraft ${r.count == null ? "-" : r.count}; ${r.ms} ms${r.detail ? "; " + r.detail : ""}` : `${s.name}: not run`);
@@ -129,13 +129,13 @@
     setTimeout(() => { out.textContent = ""; }, 3000);
   });
 
-  // Use HOSAC's saved or locked location if there is one, otherwise ask for GPS, otherwise Lydney.
+  // Use Horizon's saved or locked location if there is one, otherwise ask for GPS, otherwise Lydney.
   function setWhere() { document.getElementById("where").textContent = `Location: ${where} (${lat.toFixed(3)}, ${lon.toFixed(3)})`; }
   try {
     const lock = JSON.parse(localStorage.getItem("hosac_location_lock_v1") || "null")
       || JSON.parse(localStorage.getItem("hosac_last_location_v1") || "null");
     if (lock && Number.isFinite(Number(lock.lat)) && Number.isFinite(Number(lock.lon))) {
-      lat = Number(lock.lat); lon = Number(lock.lon); where = lock.name || "HOSAC's location";
+      lat = Number(lock.lat); lon = Number(lock.lon); where = lock.name || "Horizon's location";
     }
   } catch (_) {}
   setWhere();

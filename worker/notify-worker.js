@@ -1,4 +1,4 @@
-// HOSAC notify worker (hosac-notify) v0.2
+// Horizon notify worker (hosac-notify) v0.3
 // Sends HOSAC alerts to Alexa:
 //   - Voice Monkey (https://voicemonkey.io): Echo speaks the alert aloud.
 //   - Notify Me by Thomptronics (optional): silent notification (yellow ring) during quiet hours;
@@ -17,7 +17,7 @@
 // Every HOSAC screen (tablet, TV, phone) sends its own copy of an alert; this worker passes each
 // alert on once (same key within the repeat window is skipped), and caps the rate.
 
-const VERSION = "0.2";
+const VERSION = "0.3";
 const VM_URL = "https://api-v3.voicemonkey.io/announce";
 const NOTIFYME_URL = "https://api.notifymyecho.com/v1/NotifyMe";
 const TIMEOUT_MS = 8000;
@@ -107,7 +107,7 @@ async function viaVoiceMonkey(env, speech) {
 }
 async function viaNotifyMe(env, text, title) {
   if (!env.NOTIFYME_CODE) throw new Error("Notify Me not set up");
-  await post(NOTIFYME_URL, { accessCode: env.NOTIFYME_CODE, notification: text, title: title || "HOSAC" });
+  await post(NOTIFYME_URL, { accessCode: env.NOTIFYME_CODE, notification: text, title: title || "Horizon" });
   return "Notify Me (silent)";
 }
 
@@ -144,7 +144,7 @@ export default {
     if (url.pathname === "/test") {
       const quiet = isQuiet();
       if (quiet && !env.NOTIFYME_CODE) return json({ ok: false, error: "quiet-hours", detail: "Quiet hours (21:30–07:00): nothing is spoken, and Notify Me isn't set up" }, 200, origin);
-      const r = await deliver(env, { speech: "HOSAC test. Alerts will be announced on this Echo.", title: "HOSAC test", quiet });
+      const r = await deliver(env, { speech: "This is a test. Horizon alerts will be announced on this Echo.", title: "Horizon test", quiet });
       return json({ ...r, quiet }, 200, origin);
     }
 
@@ -164,8 +164,9 @@ export default {
     const quiet = isQuiet();
     if (quiet && !env.NOTIFYME_CODE) { sent.set(key, now); return json({ ok: true, skipped: "quiet hours" }, 200, origin); }
 
-    const speech = speakable(`${level === "alarm" ? "HOSAC alert. " : "HOSAC. "}${body.speech || `${body.title || ""}. ${body.body || ""}`}`);
-    const r = await deliver(env, { speech, title: speakable(body.title || "HOSAC alert").slice(0, 80), quiet });
+    // Straight into the message, no name in front.
+    const speech = speakable(body.speech || `${body.title || ""}. ${body.body || ""}`);
+    const r = await deliver(env, { speech, title: speakable(body.title || "Horizon alert").slice(0, 80), quiet });
     if (r.ok) { sent.set(key, now); hourLog.push(now); }
     for (const [k, t] of sent) if (now - t > 24 * 3600e3) sent.delete(k);
     return json({ ...r, quiet }, 200, origin);

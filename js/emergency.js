@@ -22,6 +22,11 @@
   const LOG_POINT_MS = 20 * 1000;            // at most one track point every 20 s
   const LOG_MAX_POINTS = 360;
   const BRIDGE_PINS = { m48: [51.612, -2.645], m4: [51.575, -2.70] };
+  // Round-the-clock watch (hosac-watch Worker): checks every 2 minutes on Cloudflare's schedule and
+  // keeps the log even when this screen is off. Its log is shown when it's reachable; this screen's
+  // own log is the fallback.
+  const WATCH_URL = "https://hosac-watch.andrew-froggatt01.workers.dev";
+  let serverLog = null, serverLogAt = 0, watchLastRun = 0, watchError = null;
 
   let roads = [];
   let roadsAt = 0;
@@ -216,6 +221,8 @@
     for (const r of roadItems()) {
       const accident = /accident/i.test(r.label);
       if (!((r.closed && r.km <= ROAD_ALERT_KM) || (accident && r.km <= ACCIDENT_ALERT_KM))) continue;
+      // The Severn crossings have their own bridge alert (traffic.js), so don't announce them twice.
+      if (r.lat >= 51.555 && r.lat <= 51.63 && r.lon >= -2.735 && r.lon <= -2.62 && /^M48?\b|^M4\b/.test(r.name)) continue;
       out.push({
         key: `road:${r.id}:${day}`, kind: "road", category: "emergency", urgent: false, alarm: false,
         title: `🚧 ${r.name} — ${r.label}`,
@@ -252,6 +259,7 @@
     fitted = false;
     paint();
     viewTimer = setInterval(paint, VIEW_REFRESH_MS);
+    pollWatch();
     if (!roadsAt || Date.now() - roadsAt > ROADS_POLL_MS) pollRoads();
   }
 
@@ -260,8 +268,44 @@
   let shownLog = null, replayLayer = null, replayTimer = null;
   const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   function dur(ms) { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; }
+  function shownActivity() {
+    return serverLog && Date.now() - serverLogAt < 10 * 60e3 ? serverLog : activity;
+  }
+  function watchHealthy() { return Boolean(watchLastRun && Date.now() - watchLastRun < 8 * 60e3); }
+  async function pollWatch() {
+    try {
+      const res = await fetch(`${WATCH_URL}/activity`, { cache: "no-store" });
+      const j = await res.json();
+      if (!j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+      serverLog = (j.activity || []).map((e) => ({ ...e, track: e.track || [] }));
+      serverLogAt = Date.now();
+      watchLastRun = j.lastRunAt || 0;
+      watchError = null;
+      const age = watchLastRun ? Math.round((Date.now() - watchLastRun) / 60000) : null;
+      const errs = (j.lastRunErrors || []).length;
+      const st = watchHealthy() ? (errs ? "cached" : "live") : "offline";
+      try { window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth && window.HOSAC_V2.updateFeedHealth("watch", st, `${age == null ? "No run yet" : `Last check ${age} min ago`} · ${serverLog.length} logged in 24 h${errs ? ` · ${errs} feed problem${errs === 1 ? "" : "s"}: ${(j.lastRunErrors || []).join("; ").slice(0, 120)}` : ""}`); } catch (_) {}
+    } catch (err) {
+      watchError = String((err && err.message) || err);
+      try { window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth && window.HOSAC_V2.updateFeedHealth("watch", "offline", `hosac-watch unreachable (${watchError})`); } catch (_) {}
+    }
+    if (root) paint();
+  }
+  // Tell the watch where home is and how Alexa should announce (Settings → Announce on Alexa).
+  let homeSent = null;
+  function sendHome(force) {
+    const h = home();
+    let mode = "all";
+    try { mode = (window.HOSAC_V2 && window.HOSAC_V2.getAlertPrefs().alexaMode) || "all"; } catch (_) {}
+    if (!force && homeSent && homeSent.mode === mode && Math.abs(homeSent.lat - h.lat) < 0.002 && Math.abs(homeSent.lon - h.lon) < 0.002) return;
+    homeSent = { ...h, mode };
+    fetch(`${WATCH_URL}/home`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat: h.lat, lon: h.lon, alexaMode: mode }) }).catch(() => { homeSent = null; });
+  }
+
   function logSectionHtml() {
-    const rows = activity.map((e, i) => {
+    const list = shownActivity();
+    const fromServer = list === serverLog;
+    const rows = list.map((e, i) => {
       const live = !e.ended;
       return `<div style="display:flex;gap:8px;align-items:center;border-bottom:1px solid #1e293b;padding:7px 4px;${shownLog === e.lid ? "background:#1e293b;" : ""}">
         <span style="font-size:14px;">${KIND_ICON[e.kind] || "•"}</span>
@@ -272,13 +316,13 @@
         ${e.track.length > 1 ? `<button type="button" data-emg-replay="${i}" style="${BTN}padding:4px 9px;">▶ Replay</button>` : ""}
       </div>`;
     }).join("");
-    return `<h3 style="margin:14px 0 4px;font-size:13px;letter-spacing:0.04em;color:#f8fafc;">📼 Last 24 hours <span style="color:#94a3b8;font-weight:600;">(${activity.length})</span>
-        ${activity.length ? `<button type="button" data-emg-clearlog="1" style="${BTN}padding:2px 8px;font-size:11px;float:right;">Clear</button>` : ""}</h3>
+    return `<h3 style="margin:14px 0 4px;font-size:13px;letter-spacing:0.04em;color:#f8fafc;">📼 Last 24 hours <span style="color:#94a3b8;font-weight:600;">(${list.length})</span>
+        ${list.length ? `<button type="button" data-emg-clearlog="1" style="${BTN}padding:2px 8px;font-size:11px;float:right;">Clear</button>` : ""}</h3>
       ${rows || `<p style="margin:2px 0 8px;color:#64748b;font-size:12px;">Nothing recorded yet. Everything that counts as active (emergency aircraft, rescue boats on the move, distress beacons, nearby closures and accidents, Severn bridge closures) is logged here with its track.</p>`}
-      <p style="margin:2px 0 8px;color:#64748b;font-size:11px;">Recorded while this screen is running. Tap an entry to show its track on the map.</p>`;
+      <p style="margin:2px 0 8px;color:#64748b;font-size:11px;">${fromServer ? `Recorded round the clock by the Horizon watch (checks every 2 minutes, even when this screen is off)${watchLastRun ? `, last check ${new Date(watchLastRun).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}.` : `Recorded by this screen only (the round-the-clock watch ${watchError ? "isn't reachable" : "hasn't answered yet"}).`} Tap an entry to show its track on the map.</p>`;
   }
   function showLog(i, replay) {
-    const e = activity[i];
+    const e = shownActivity()[i];
     if (!e || !map) return;
     clearInterval(replayTimer);
     replayTimer = null;
@@ -400,6 +444,7 @@
       if (lg.hasAttribute("data-emg-clearlog")) {
         activity = activity.filter((x) => !x.ended);
         saveLog();
+        if (serverLog) { serverLog = serverLog.filter((x) => !x.ended); fetch(`${WATCH_URL}/clear`, { method: "POST" }).catch(() => {}); }
         if (replayLayer) replayLayer.clearLayers();
         shownLog = null;
         paint();
@@ -426,7 +471,10 @@
     layer.eachLayer((m) => { if (m._emgKey === key && m.openPopup) m.openPopup(); });
   }
 
-  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity };
+  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity, watchHealthy, syncPrefs: () => sendHome(true) };
+  setTimeout(() => { sendHome(); pollWatch(); }, 8000);
+  setInterval(pollWatch, 2 * 60 * 1000);
+  window.addEventListener("hosac:location-updated", () => setTimeout(sendHome, 5000));
   window.addEventListener("hosac:ships", publish);
   window.addEventListener("hosac:traffic", publish);
   window.addEventListener("hosac:refresh-all", () => pollRoads());

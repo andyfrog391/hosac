@@ -1,0 +1,33 @@
+# Cloudflare deploy settings for the "hosac-watch" Worker (Horizon's round-the-clock watch).
+# For deploying watch-worker.js with Wrangler by hand (npx wrangler deploy --config this-file). Horizon normally deploys through the Cloudflare API.
+name = "hosac-watch"
+main = "watch-worker.js"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+[triggers]
+crons = ["*/2 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hosac-watch"
+database_id = "6a00bbfa-2c0a-482c-a15c-ae052428b299"
+
+[[services]]
+binding = "AIRCRAFT"
+service = "aircraft"
+
+[[services]]
+binding = "SHIPS"
+service = "hosac-ships"
+
+[[services]]
+binding = "ROADS"
+service = "hosac-roads"
+
+[[services]]
+binding = "NOTIFY"
+service = "hosac-notify"
+
+[observability]
+enabled = true

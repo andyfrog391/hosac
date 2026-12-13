@@ -68,7 +68,7 @@
       </div>
       <div style="position:relative;flex:1 1 auto;min-height:0;">
         <div data-rp="map" style="position:absolute;inset:0;"></div>
-        ${pts.length ? "" : `<div style="position:absolute;inset:auto 0 16px 0;margin:auto;width:fit-content;max-width:90%;z-index:500;padding:10px 14px;border-radius:8px;background:rgba(15,23,42,0.92);border:1px solid #475569;font-size:13px;">No positions were recorded for this one (it was logged before HOSAC saved tracks).</div>`}
+        ${pts.length ? "" : `<div style="position:absolute;inset:auto 0 16px 0;margin:auto;width:fit-content;max-width:90%;z-index:500;padding:10px 14px;border-radius:8px;background:rgba(15,23,42,0.92);border:1px solid #475569;font-size:13px;">No positions were recorded for this one (it was logged before Horizon saved tracks).</div>`}
       </div>
       <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid #1e293b;flex-wrap:wrap;">
         <button type="button" data-rp="play" style="${BTN}min-width:84px;" ${pts.length > 1 ? "" : "disabled"}>▶ Play</button>

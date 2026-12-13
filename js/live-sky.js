@@ -670,7 +670,7 @@
       sensor.changes++;
     }
     if (sensor.changes < 3 && now - sensor.firstAt > STUCK_SENSOR_MS) {
-      sensorUnavailable("The motion sensor readings aren't changing, so HOSAC can't follow the tablet. Showing the chart (drag to look around). Tap here for a sensor check.", 20000, true);
+      sensorUnavailable("The motion sensor readings aren't changing, so Horizon can't follow the tablet. Showing the chart (drag to look around). Tap here for a sensor check.", 20000, true);
       return;
     }
     if (sensor.changes < 3) return; // wait until the readings show they are live
@@ -742,7 +742,7 @@
     const hasEvents = typeof window.DeviceOrientationEvent !== "undefined";
     const hasSensor = typeof window.AbsoluteOrientationSensor === "function";
     if (!window.isSecureContext || (!hasEvents && !hasSensor)) {
-      sensorUnavailable("Motion sensors need HOSAC opened over https://");
+      sensorUnavailable("Motion sensors need Horizon opened over https://");
       return;
     }
     // Listen straight away: Android browsers send readings without asking. iPhone/iPad Safari (and
@@ -771,14 +771,14 @@
           window.DeviceOrientationEvent.requestPermission().then((r) => {
             if (r !== "granted") return sensorUnavailable("Motion sensor permission was refused");
             setMessage("");
-            sensor.timer = setTimeout(() => giveUp("No motion sensor readings reached HOSAC. Showing the chart. Tap here for a sensor check."), SENSOR_TIMEOUT_MS);
+            sensor.timer = setTimeout(() => giveUp("No motion sensor readings reached Horizon. Showing the chart. Tap here for a sensor check."), SENSOR_TIMEOUT_MS);
           }).catch(() => sensorUnavailable("Motion sensor permission was refused"));
         });
         // Don't sit waiting for a tap forever.
-        sensor.timer = setTimeout(() => giveUp("No motion sensor readings reached HOSAC. Showing the chart. Tap here for a sensor check."), 15000);
+        sensor.timer = setTimeout(() => giveUp("No motion sensor readings reached Horizon. Showing the chart. Tap here for a sensor check."), 15000);
         return;
       }
-      giveUp("No motion sensor readings reached HOSAC. Showing the chart (drag to look around). Tap here for a sensor check.");
+      giveUp("No motion sensor readings reached Horizon. Showing the chart (drag to look around). Tap here for a sensor check.");
     }, SENSOR_TIMEOUT_MS);
   }
 

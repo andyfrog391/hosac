@@ -41,6 +41,16 @@
   const BLEND_MS = 1500;          // a new fix is blended in over this long instead of jumping
   const MAX_EXTRAPOLATE_S = 60;   // stop moving the aircraft on if no fix for this long
   const MIN_CLEARANCE_M = 25;     // keep the camera at least this far above the ground
+  // Level of detail. pixelRatio: screen sharpness, capped for the tablet, and stepped down by itself
+  // if the view gets slow (see frame()). terrainMaxZoom: 15 is the finest the terrain tiles go.
+  // lod: optional MapLibre [zoom levels on screen, tile-count ratio]; left at MapLibre's default because
+  // with 3D terrain it made no measurable difference.
+  // photoTileSize: the satellite photos are 256 px; telling MapLibre they're smaller makes it use the
+  // next, sharper zoom level (more tiles to download and draw).
+  // Measured: 192 fetches about 1.7× the tiles of 256, with the near ground from the next zoom level.
+  const DETAIL = Object.assign({ lod: null, pixelRatio: 2, terrainMaxZoom: 15, photoTileSize: 192 }, window.HOSAC_VIEW_DETAIL || {});
+  const SLOW_FRAME_MS = 55;       // slower than this on average (below ~18 frames a second): step the sharpness down
+  const PIXEL_RATIO_STEPS = [2, 1.6, 1.3];
 
   // Pitch is MapLibre's: 0 = straight down, 90 = level with the horizon.
   const VIEWS_AIR = {
@@ -416,7 +426,7 @@
       minZoom: 0,
       maxZoom: 19,
       // Sharper than standard, a little below full screen resolution to keep the tablet smooth.
-      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.75),
+      pixelRatio: Math.min(window.devicePixelRatio || 1, DETAIL.pixelRatio),
       maxTileCacheSize: 600,
       fadeDuration: 0,
       center: [lon, lat],
@@ -424,8 +434,8 @@
       style: {
         version: 8,
         sources: {
-          imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: 256, maxzoom: 19, attribution: IMAGERY_CREDIT },
-          terrain: { type: "raster-dem", tiles: [demProtocolOk ? TERRAIN_TILES.replace("https://", "hzsea://") : TERRAIN_TILES], tileSize: 256, maxzoom: 14, encoding: "terrarium", attribution: TERRAIN_CREDIT }
+          imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: DETAIL.photoTileSize, maxzoom: 19, attribution: IMAGERY_CREDIT },
+          terrain: { type: "raster-dem", tiles: [demProtocolOk ? TERRAIN_TILES.replace("https://", "hzsea://") : TERRAIN_TILES], tileSize: 256, maxzoom: DETAIL.terrainMaxZoom, encoding: "terrarium", attribution: TERRAIN_CREDIT }
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#1e293b" } },
@@ -444,6 +454,7 @@
       }
     });
     map.setVerticalFieldOfView(VIEWS[viewName].fov);
+    if (DETAIL.lod && map.setSourceTileLodParams) { try { map.setSourceTileLodParams(DETAIL.lod[0], DETAIL.lod[1]); } catch (_) {} }
     map.on("load", () => { mapReady = true; showMsg(""); });
     map.on("error", (e) => {
       // Missing tiles at the edge of coverage are normal; only report if nothing has loaded.
@@ -518,6 +529,21 @@
   }
 
   // ---------- render loop ----------
+  // If the tablet can't keep up, make the picture a little less sharp rather than jerky.
+  let frameAvg = 1000 / 30, speedCheckAt = 0, prStep = 0;
+  function watchSpeed(dt, now) {
+    if (dt > 500) return; // a pause (tab hidden, card just opened), not slowness
+    frameAvg = frameAvg * 0.95 + dt * 0.05;
+    if (!speedCheckAt) speedCheckAt = now + 8000;
+    if (now < speedCheckAt) return;
+    speedCheckAt = now + 6000;
+    const cap = Math.min(window.devicePixelRatio || 1, DETAIL.pixelRatio);
+    if (frameAvg > SLOW_FRAME_MS && prStep < PIXEL_RATIO_STEPS.length - 1 && map && map.setPixelRatio) {
+      prStep++;
+      const pr = Math.min(cap, PIXEL_RATIO_STEPS[prStep]);
+      try { map.setPixelRatio(pr); console.info(`aircraft view: running slowly (${Math.round(frameAvg)} ms a frame), sharpness ${pr}`); } catch (_) {}
+    }
+  }
   let lastDimCheck = 0;
   let lastDraw = 0;
   const FRAME_MS = 1000 / 30; // 30 frames a second is smooth enough and halves the work for the tablet
@@ -526,6 +552,7 @@
     rafId = requestAnimationFrame(frame);
     if (!map || !mapReady) return;
     if (now - lastDraw < FRAME_MS - 2) return;
+    watchSpeed(now - lastDraw, now);
     lastDraw = now;
     const cam = cameraState(now);
     if (!cam) return;

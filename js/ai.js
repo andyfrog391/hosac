@@ -1,5 +1,5 @@
 // Horizon AI notes (Gemini, through hosac-watch → hosac-ai). Used sparingly:
-//   - "🔎 What's going on?" on aircraft, ships, road closures and Severn crossings (searches news)
+//   - "🔎 What's going on?" on aircraft, ships, road closures and Severn crossings (checks recent news)
 //   - "🔎 About this…" on aircraft and ships (a short note, kept 30 days)
 //   - a morning briefing card, 07:00–11:00, written once a day from Horizon's own data
 // Answers are kept on the Worker, so asking again, or from another screen, costs nothing.
@@ -24,6 +24,7 @@
     if (j.error === "passphrase" || j.error === "no-passphrase-set") return "Enter the Horizon passphrase in Settings first.";
     if (j.error === "no-key") return "Gemini isn't set up yet (GEMINI_API_KEY on hosac-ai).";
     if (j.error === "unreachable") return "Couldn't reach Horizon's server.";
+    if (j.error === "gemini") return "Gemini couldn't answer just now. Try again in a while (the weekly check will flag it if it keeps happening).";
     return j.detail || j.error || "Something went wrong.";
   }
 

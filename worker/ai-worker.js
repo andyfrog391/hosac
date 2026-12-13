@@ -1,7 +1,8 @@
-// Horizon AI notes (Worker "hosac-ai") v0.1
+// Horizon AI notes (Worker "hosac-ai") v0.2
 // Gemini, used sparingly, for three things on the dashboard:
-//   POST /explain  { mode: "event", kind, id, facts }  →  "What's going on?" (searches the web for
-//                  news/official posts about an incident; kept 30 minutes)
+//   POST /explain  { mode: "event", kind, id, facts }  →  "What's going on?" (looks up recent news
+//                  headlines on Bing News plus BBC / Gloucestershire Live local feeds, and Gemini says
+//                  which, if any, explain it; kept 30 minutes)
 //   POST /explain  { mode: "about", kind, id, facts }  →  a short note on an aircraft type or a ship
 //                  (kept 30 days)
 //   POST /briefing { date, data }                       →  the morning briefing card, written from
@@ -13,15 +14,16 @@
 //
 // Cloudflare settings (Workers & Pages → hosac-ai → Settings → Variables and Secrets):
 //   GEMINI_API_KEY  (Secret)  from Google AI Studio — never put it in this file
-//   GEMINI_MODEL / GEMINI_SEARCH_MODEL  (optional text) to change the models below
+//   GEMINI_MODEL / GEMINI_NOTE_MODEL  (optional text) to change the models below
 // Binding: AI_KV (KV namespace "hosac-ai-cache") for answers and the usage counters.
 
-const VERSION = "0.1";
+const VERSION = "0.2";
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
-// Free-tier models (Google AI Studio). Web search ("grounding") is free on 2.5 Flash-Lite.
-const DEFAULT_MODEL = "gemini-3.8-flash";
-const DEFAULT_SEARCH_MODEL = "gemini-2.5-flash-lite";
-const FALLBACK_MODEL = "gemini-2.5-flash-lite";
+// Free-tier models (Google AI Studio). On the free tier these can't search the web themselves, so
+// "What's going on?" fetches news headlines first and hands them to Gemini.
+const DEFAULT_MODEL = "gemini-3.8-flash";          // morning briefing
+const DEFAULT_NOTE_MODEL = "gemini-3.5-flash-lite"; // notes and "What's going on?"
+const FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
 const DAY_CAP = 20;
 const MONTH_CAP = 300;
 const EVENT_TTL_S = 30 * 60;
@@ -72,6 +74,55 @@ async function countCall(env) {
   ]);
 }
 
+// Recent news headlines from an RSS feed (no key needed). Each item: title, source, when, link.
+// Google News refuses requests from Cloudflare, so searches go to Bing News, plus local feeds.
+const LOCAL_FEEDS = [
+  ["BBC Gloucestershire", "https://feeds.bbci.co.uk/news/england/gloucestershire/rss.xml"],
+  ["BBC South East Wales", "https://feeds.bbci.co.uk/news/wales/south_east_wales/rss.xml"],
+  ["Gloucestershire Live", "https://www.gloucestershirelive.co.uk/?service=rss"]
+];
+const bingUrl = (q) => `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=en-GB&cc=GB&qft=sortbydate%3d%221%22`;
+async function newsSearch(url, sourceName, max = 8) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 (Horizon home dashboard)", Accept: "application/rss+xml, text/xml" } });
+    if (!res.ok) return [];
+    const xml = (await res.text()).slice(0, 400000);
+    const tag = (block, name) => {
+      const m = new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, "i").exec(block);
+      return m ? m[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim() : "";
+    };
+    const items = [];
+    for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+      const b = m[1];
+      const link = tag(b, "link");
+      if (!/^https?:\/\//.test(link)) continue;
+      const source = (tag(b, "source") || tag(b, "News:Source") || sourceName || "").slice(0, 60);
+      let title = tag(b, "title");
+      if (source && title.endsWith(` - ${source}`)) title = title.slice(0, -(source.length + 3)); // Google News adds " - Source"
+      items.push({ title: title.slice(0, 200), source, when: tag(b, "pubDate"), link });
+      if (items.length >= max) break;
+    }
+    // Last 2 days only.
+    return items.filter((n) => { const t = Date.parse(n.when); return !Number.isFinite(t) || Date.now() - t < 48 * 3600e3; });
+  } catch (_) { return []; } finally { clearTimeout(t); }
+}
+const AREA = 'Lydney OR "Forest of Dean" OR Chepstow OR Gloucestershire OR Severn';
+function newsQueries(kind, f) {
+  const role = String(f.role || f.what || "").toLowerCase();
+  if (kind === "aircraft") {
+    if (/police/.test(role)) return [`police helicopter ${AREA}`, `police search ${AREA}`];
+    if (/amb/.test(role)) return [`air ambulance ${AREA}`, `crash ${AREA}`];
+    if (/sar|rescue/.test(role)) return [`coastguard helicopter ${AREA}`, `rescue ${AREA}`];
+    return [`${[f.callsign, f.operator].filter(Boolean).join(" ")} emergency`, `plane emergency diverted ${AREA}`];
+  }
+  if (kind === "ship") return [`lifeboat OR RNLI OR coastguard Severn OR "Bristol Channel"`, f.name ? `"${String(f.name).slice(0, 40)}"` : ""].filter(Boolean);
+  if (kind === "bridge") return [`"Severn Bridge" OR "Prince of Wales Bridge" OR M48 closed`];
+  const road = String(f.road || "").trim();
+  return [`${road ? `${road} ` : ""}closed OR crash OR closure ${AREA}`];
+}
+
 async function gemini(env, { model, prompt, search }) {
   const tryModel = async (m, withSearch) => {
     const ctl = new AbortController();
@@ -103,13 +154,16 @@ async function gemini(env, { model, prompt, search }) {
       return { text: text.slice(0, 1200), sources, model: m };
     } finally { clearTimeout(t); }
   };
-  try {
-    return await tryModel(model, search);
-  } catch (err) {
-    // A retired or unknown model name: fall back to one that's known to work.
-    if ((err.status === 404 || err.status === 400) && model !== FALLBACK_MODEL) return tryModel(FALLBACK_MODEL, search);
-    throw err;
+  // A retired or unknown model name ("no longer available", "not found"): try the next one.
+  let lastErr = null;
+  for (const m of [model, ...FALLBACK_MODELS.filter((x) => x !== model)]) {
+    try { return await tryModel(m, search); } catch (err) {
+      lastErr = err;
+      const gone = err.status === 404 || (err.status === 400 && /model|not (found|supported|available)|no longer/i.test(err.message || ""));
+      if (!gone) throw err;
+    }
   }
+  throw lastErr;
 }
 
 // Answer from the store, or ask Gemini (within the caps) and store the answer.
@@ -121,22 +175,26 @@ async function cachedAsk(env, key, ttl, ask) {
     return { ok: false, error: "cap", detail: u.today >= DAY_CAP ? "AI notes paused until tomorrow (daily limit reached)." : "AI notes paused until next month (monthly limit reached).", usage: u };
   }
   if (!env.GEMINI_API_KEY) return { ok: false, error: "no-key", detail: "Add the GEMINI_API_KEY secret to hosac-ai." };
-  await countCall(env);
   const r = await ask();
-  const value = { ok: true, text: r.text, sources: r.sources, model: r.model, at: Date.now() };
+  await countCall(env); // counted once answered, so a failed call doesn't use up the day
+  const value = { ok: true, text: r.text, sources: r.sources || [], model: r.model, at: Date.now() };
   await env.AI_KV.put(key, JSON.stringify(value), { expirationTtl: ttl });
   return { ...value, cached: false };
 }
 
-function explainPrompt(mode, kind, f) {
+function explainPrompt(mode, kind, f, news) {
   const u = ukParts();
   const when = `Now: ${u.date} ${u.clock} UK time.`;
   if (mode === "about") {
     const what = kind === "ship" ? "this ship" : "this aircraft";
-    return `${when}\nTell me about ${what} in at most 3 short sentences (under 70 words): what it is and what it's used for, who operates it, and anything notable (for example its role, or recent news about it). Search if it helps.\nDashboard data:\n${factsText(f)}`;
+    return `${when}\nTell me about ${what} in at most 3 short sentences (under 70 words): what it is and what it's used for, who operates it, and anything notable about the type or vessel. Only what you're confident of.\nDashboard data:\n${factsText(f)}`;
   }
   const what = { aircraft: "this aircraft", ship: "this vessel", road: "this road closure", bridge: "this Severn crossing closure" }[kind] || "this";
-  return `${when}\nWhat's going on with ${what}, near Lydney / the Severn estuary? Search for news and official posts from the last 24 hours (police, air ambulance, RNLI, HM Coastguard, National Highways, councils, local news) that explain it.\nReply in at most 3 short sentences (under 70 words). If you find nothing specific, start with "No reports found yet." and add one sentence on what this usually means.\nDashboard data:\n${factsText(f)}`;
+  const list = news.length ? news.map((n, i) => `[${i + 1}] ${n.title} (${n.source || "news"}, ${n.when})`).join("\n") : "(no headlines found)";
+  return `${when}\nWhat's going on with ${what}, near Lydney / the Severn estuary?\nDashboard data:\n${factsText(f)}\n\nRecent news headlines (they may well be unrelated):\n${list}\n\n` +
+    "Using only headlines that clearly match (same place, road, vessel or aircraft and the right time), reply in at most 3 short sentences (under 70 words). " +
+    'If none clearly match, start with "No reports found yet." and add one sentence on what this usually means. ' +
+    "On the last line write SOURCES: and the numbers of the headlines you used (e.g. SOURCES: 1,3), or SOURCES: none.";
 }
 
 function briefingPrompt(data) {
@@ -164,8 +222,24 @@ export default {
         if (!kind || !id) return json({ ok: false, error: "kind and id required" }, 400);
         const facts = cleanFacts(body.facts);
         const key = `${mode === "about" ? "ab" : "ex"}:${kind}:${id.toLowerCase()}`;
-        const r = await cachedAsk(env, key, mode === "about" ? ABOUT_TTL_S : EVENT_TTL_S, () =>
-          gemini(env, { model: env.GEMINI_SEARCH_MODEL || DEFAULT_SEARCH_MODEL, prompt: explainPrompt(mode, kind, facts), search: true }));
+        const r = await cachedAsk(env, key, mode === "about" ? ABOUT_TTL_S : EVENT_TTL_S, async () => {
+          let news = [];
+          if (mode === "event") {
+            const seen = new Set();
+            const lists = await Promise.all([
+              ...newsQueries(kind, facts).slice(0, 2).map((q) => newsSearch(bingUrl(q), "", 6)),
+              ...LOCAL_FEEDS.map(([name, u]) => newsSearch(u, name, 8))
+            ]);
+            for (const n of lists.flat()) if (!seen.has(n.title)) { seen.add(n.title); news.push(n); }
+            news = news.slice(0, 20);
+          }
+          const g = await gemini(env, { model: env.GEMINI_NOTE_MODEL || DEFAULT_NOTE_MODEL, prompt: explainPrompt(mode, kind, facts, news), search: false });
+          if (mode !== "event") return g;
+          // Keep only the headlines Gemini says it used.
+          const m = /SOURCES:\s*([\d,\s]+|none)\s*$/i.exec(g.text);
+          const used = m && !/none/i.test(m[1]) ? m[1].split(/[,\s]+/).map(Number).filter((n) => n >= 1 && n <= news.length) : [];
+          return { ...g, text: g.text.replace(/\n?SOURCES:.*$/is, "").trim(), sources: used.slice(0, 4).map((n) => ({ title: `${news[n - 1].source || "News"}: ${news[n - 1].title}`.slice(0, 140), url: news[n - 1].link })) };
+        });
         return json({ ...r, usage: await usage(env) });
       }
 

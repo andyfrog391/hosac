@@ -1067,6 +1067,16 @@
   }
   window.addEventListener("hosac:traffic", () => { try { announceNewAlerts(); } catch (_) {} });
 
+  // Quiet hours (21:30–07:00, tablet's local time): alerts still appear on screen and in the lists,
+  // but silently: no tones, no spoken alerts, and the screen isn't woken.
+  const QUIET_FROM_MIN = 21 * 60 + 30;
+  const QUIET_TO_MIN = 7 * 60;
+  function isQuietHours(d = new Date()) {
+    const m = d.getHours() * 60 + d.getMinutes();
+    return QUIET_FROM_MIN > QUIET_TO_MIN ? (m >= QUIET_FROM_MIN || m < QUIET_TO_MIN) : (m >= QUIET_FROM_MIN && m < QUIET_TO_MIN);
+  }
+  window.HOSAC_isQuietHours = isQuietHours;
+
   function announceNewAlerts() {
     const events = currentAlertEvents();
     const announced = loadAnnounced();
@@ -1090,8 +1100,9 @@
     const prefs = getAlertPrefs();
     // Aircraft emergencies and UAVs sound the full alarm; floods and weather the soft chime.
     const alarm = fresh.some((ev) => ev.urgent || ev.alarm);
-    if (prefs.sound) playTone(alarm);
-    wakeAndSpeak(fresh, prefs);
+    const quiet = isQuietHours();
+    if (prefs.sound && !quiet) playTone(alarm);
+    if (!quiet) wakeAndSpeak(fresh, prefs);
     showAlertBanner(fresh);
     if (prefs.notify) {
       // One notification per new alert, capped so a burst of flood areas doesn't flood the desktop.
@@ -1185,7 +1196,7 @@
         const live = new Set(currentAlertEvents().map((e) => e.key));
         const stillOn = bannerItems.some((b) => b.alarm && live.has(b.key));
         if (!stillOn || ++bannerRepeats > BANNER_MAX_REPEATS) { clearInterval(bannerTimer); bannerTimer = null; return; }
-        if (getAlertPrefs().sound) playTone(true);
+        if (getAlertPrefs().sound && !isQuietHours()) playTone(true);
       }, BANNER_REPEAT_MS);
     }
   }

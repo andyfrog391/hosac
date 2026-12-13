@@ -1,4 +1,4 @@
-// HOSAC notify worker (hosac-notify) v0.1
+// HOSAC notify worker (hosac-notify) v0.2
 // Sends HOSAC alerts to Alexa:
 //   - Voice Monkey (https://voicemonkey.io): Echo speaks the alert aloud.
 //   - Notify Me by Thomptronics (optional): silent notification (yellow ring) during quiet hours;
@@ -6,7 +6,8 @@
 //
 // Cloudflare settings (Workers & Pages → hosac-notify → Settings → Variables and Secrets), all Secrets:
 //   VM_TOKEN       your Voice Monkey API token
-//   VM_DEVICES     your Voice Monkey Speaker device ID(s), comma-separated for more than one Echo
+//   VM_DEVICES     (optional) Speaker device ID(s), comma-separated; if not set, every Speaker on
+//                  your Voice Monkey account is used (looked up with the token)
 //   NOTIFYME_CODE  (optional) your Notify Me access code
 //
 // POST /notify  { key, level: "alarm"|"soft", title, body, speech }   (from HOSAC only)
@@ -16,7 +17,7 @@
 // Every HOSAC screen (tablet, TV, phone) sends its own copy of an alert; this worker passes each
 // alert on once (same key within the repeat window is skipped), and caps the rate.
 
-const VERSION = "0.1";
+const VERSION = "0.2";
 const VM_URL = "https://api-v3.voicemonkey.io/announce";
 const NOTIFYME_URL = "https://api.notifymyecho.com/v1/NotifyMe";
 const TIMEOUT_MS = 8000;
@@ -79,9 +80,28 @@ async function post(url, body) {
   } finally { clearTimeout(t); }
 }
 
+// Speakers on the account, looked up with the token (cached 10 min) when VM_DEVICES isn't set.
+let speakerCache = null;
+async function speakers(env) {
+  const set = String(env.VM_DEVICES || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (set.length) return set;
+  if (speakerCache && Date.now() - speakerCache.at < 10 * 60 * 1000) return speakerCache.ids;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch("https://api-v3.voicemonkey.io/devices", { headers: { Authorization: `Bearer ${env.VM_TOKEN}` }, signal: ctl.signal });
+    const j = await res.json().catch(() => null);
+    if (!res.ok || !j) throw new Error(`Voice Monkey devices: HTTP ${res.status}`);
+    const ids = (j.data || []).filter((d) => d && d.capability === "speakers" && d.id).map((d) => d.id).slice(0, 10);
+    speakerCache = { at: Date.now(), ids };
+    return ids;
+  } finally { clearTimeout(t); }
+}
+
 async function viaVoiceMonkey(env, speech) {
-  const devices = String(env.VM_DEVICES || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!env.VM_TOKEN || !devices.length) throw new Error("Voice Monkey token or device not set");
+  if (!env.VM_TOKEN) throw new Error("Voice Monkey token not set");
+  const devices = await speakers(env);
+  if (!devices.length) throw new Error("No Voice Monkey Speaker found: add one at app.voicemonkey.io/speakers");
   await post(VM_URL, { token: env.VM_TOKEN, device: devices.length === 1 ? devices[0] : devices, speech });
   return `Voice Monkey (${devices.length} Echo${devices.length === 1 ? "" : "s"})`;
 }
@@ -114,7 +134,7 @@ export default {
     if (url.pathname === "/health") {
       return json({
         ok: true, version: VERSION,
-        voiceMonkey: Boolean(env.VM_TOKEN && env.VM_DEVICES), notifyMe: Boolean(env.NOTIFYME_CODE),
+        voiceMonkey: Boolean(env.VM_TOKEN), speakers: speakerCache ? speakerCache.ids.length : (env.VM_DEVICES ? "set" : "not looked up yet"), notifyMe: Boolean(env.NOTIFYME_CODE),
         quietNow: isQuiet(), last: last ? { ...last, ageSec: Math.round((Date.now() - last.at) / 1000) } : null
       }, 200, null);
     }

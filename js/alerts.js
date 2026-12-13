@@ -1131,7 +1131,7 @@
       }).then((r) => r.json()).then((j) => {
         if (j.ok && j.skipped) alexaHealth("live", `Last alert not sent (${j.skipped}) · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
         else if (j.ok) alexaHealth("live", `Last alert sent via ${j.via} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
-        else if (/not set/i.test(j.error || "")) alexaHealth("idle", "Voice Monkey not set up yet (hosac-notify secrets)");
+        else if (/not set|No Voice Monkey Speaker/i.test(j.error || "")) alexaHealth("idle", /Speaker/.test(j.error) ? "No Voice Monkey Speaker yet (app.voicemonkey.io/speakers)" : "Voice Monkey not set up yet (VM_TOKEN on hosac-notify)");
         else alexaHealth("offline", `Failed: ${j.error || "unknown"}`);
       }).catch((err) => alexaHealth("offline", `hosac-notify unreachable (${err && err.message || err})`));
     }

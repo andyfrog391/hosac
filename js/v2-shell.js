@@ -1368,7 +1368,7 @@
           </select>
           <button type="button" id="v2-test-alexa-btn" style="${ACTION_BTN_STYLE}">Test Alexa</button>
         </label>
-        <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">Through Voice Monkey (set up on the hosac-notify Worker). Nothing is spoken 21:30–07:00; if Notify Me is set up, those alerts arrive as a silent Alexa notification instead. <span id="opt-alexa-note"></span></p>
+        <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">Through Voice Monkey (token set on the hosac-notify Worker; speaks on every Voice Monkey Speaker). Nothing is spoken 21:30–07:00; if Notify Me is set up, those alerts arrive as a silent Alexa notification instead. <span id="opt-alexa-note"></span></p>
         <div class="v2-overlay-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
           <button type="button" id="v2-test-alert-btn" style="${ACTION_BTN_STYLE}">Test Alert</button>
           <small id="opt-alert-notify-note" style="color:#94a3b8;"></small>

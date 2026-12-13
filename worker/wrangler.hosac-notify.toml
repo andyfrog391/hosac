@@ -3,7 +3,7 @@
 name = "hosac-notify"
 main = "notify-worker.js"
 compatibility_date = "2026-12-13"
-workers_dev = true
+workers_dev = false   # no public address: reached only through hosac-watch
 
 # Secrets VM_TOKEN, VM_DEVICES and NOTIFYME_CODE are set in the Cloudflare dashboard and never touched by a deploy.
 keep_vars = true

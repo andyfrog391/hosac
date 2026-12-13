@@ -395,7 +395,7 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 // Local testing: http://localhost:<any port>, http://127.0.0.1:<any port>, and index.html
 // opened straight from disk (browsers send Origin "null" for file:// pages).
-const ALLOW_LOCAL_TESTING = true;
+const ALLOW_LOCAL_TESTING = false; // true only while testing from this computer
 // Paths anyone may open directly in a browser tab (no Origin header), for checking the worker.
 const PUBLIC_PATHS = new Set(["/health"]);
 

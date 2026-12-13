@@ -1023,7 +1023,7 @@
         const until = w.expires ? new Date(w.expires) : null;
         const untilTxt = until && !isNaN(until) ? ` until ${until.toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" })}` : "";
         return severe ? {
-          key: `wxsevere:${w.id}`, kind: "wxsevere", category: "weather", urgent: false, alarm: true,
+          key: `wxsevere:${w.id}:${w.level}`, kind: "wxsevere", category: "weather", urgent: false, alarm: true,
           speech: `Met Office ${w.level} weather warning for ${String(w.weatherType || "severe weather").toLowerCase()}, covering your area${untilTxt}.`,
           title: `${w.level === "red" ? "🟥" : "🟧"} Met Office ${w.level.toUpperCase()} warning — ${w.weatherType || w.title}`,
           body: [w.inside ? "Covers your area" : w.relevance, untilTxt.trim(), w.areas].filter(Boolean).join(" · ")

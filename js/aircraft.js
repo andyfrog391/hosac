@@ -814,6 +814,24 @@
 
     const wikiPhotoCache = new Map();
 
+    // Lookup caches grow with every aircraft ever seen, and the page runs for weeks between
+    // reloads, so trim them now and then (oldest first; a trimmed one is just looked up again).
+    function trimMap(m, max) {
+        if (!m || m.size <= max) return;
+        const it = m.keys();
+        for (let n = m.size - max; n > 0; n--) m.delete(it.next().value);
+    }
+    setInterval(() => {
+        trimMap(adsbdbCache, 600);
+        trimMap(photoCache, 300);
+        trimMap(routeCache, 600);
+        trimMap(wikiPhotoCache, 150);
+        trimMap(avioAirportCoordCache, 400);
+        // Per-aircraft notes only matter while the aircraft is on the map.
+        for (const id of acxPrevDistMap.keys()) if (!aircraftMarkers.has(id)) acxPrevDistMap.delete(id);
+        for (const id of acxBoardPrefetchQueued) if (!aircraftMarkers.has(id)) acxBoardPrefetchQueued.delete(id);
+    }, 10 * 60 * 1000);
+
     function acxPhotoTypeText(ac) {
         return [ac && ac.t, ac && ac.desc, ac && ac.ownOp].filter(Boolean).join(" ").toUpperCase();
     }

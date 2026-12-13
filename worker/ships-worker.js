@@ -29,7 +29,7 @@ const PROBE_MIN_MS = 2 * 60 * 1000;
 const PROBE_BBOX = "50.95,-5.40,51.95,-2.30";
 
 const ALLOWED_ORIGINS = new Set(["https://andyfrog391.github.io"]);
-const ALLOW_LOCAL_TESTING = true;
+const ALLOW_LOCAL_TESTING = false; // true only while testing from this computer
 
 const cache = new Map(); // key -> { at, value }
 const inflight = new Map();

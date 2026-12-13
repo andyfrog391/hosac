@@ -27,7 +27,7 @@ const QUIET_FROM_MIN = 21 * 60 + 30; // 21:30 UK time
 const QUIET_TO_MIN = 7 * 60;          // 07:00 UK time
 
 const ALLOWED_ORIGINS = new Set(["https://andyfrog391.github.io"]);
-const ALLOW_LOCAL_TESTING = true;
+const ALLOW_LOCAL_TESTING = false; // true only while testing from this computer
 
 const sent = new Map(); // key -> time passed on
 let hourLog = [];

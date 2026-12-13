@@ -35,7 +35,7 @@ const TIMEOUT_MS = 8000;
 const UA = "HOSAC aurora display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 
 const ALLOWED_ORIGINS = new Set(["https://andyfrog391.github.io"]);
-const ALLOW_LOCAL_TESTING = true;
+const ALLOW_LOCAL_TESTING = false; // true only while testing from this computer
 
 const cache = new Map(); // key -> { at, value }
 const inflight = new Map();

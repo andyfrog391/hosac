@@ -1,4 +1,4 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.5
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.6
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) near home
@@ -22,7 +22,7 @@
 // POST /run        →  run a check now
 // GET  /health     →  last run and what it saw (no passphrase needed; no locations in it)
 
-const VERSION = "0.5";
+const VERSION = "0.6";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_RADIUS_NM = 60;
@@ -40,7 +40,7 @@ const BRIDGE_PINS = { m48: [51.612, -2.645], m4: [51.575, -2.70] };
 const EMERGENCY_SQUAWKS = { "7700": "General emergency", "7600": "Radio failure", "7500": "Unlawful interference", "7400": "Drone lost link" };
 
 const ALLOWED_ORIGINS = new Set([ORIGIN]);
-function originOk(o) { return Boolean(o) && (ALLOWED_ORIGINS.has(o) || o === "null" || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o)); }
+function originOk(o) { return Boolean(o) && ALLOWED_ORIGINS.has(o); }
 function json(body, status, origin) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin || "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Horizon-Key", Vary: "Origin" } });
 }
@@ -67,6 +67,14 @@ function dirTo(h, lat, lon) {
   return CARD[Math.round(((Math.atan2(y, x) / r + 360) % 360) / 22.5) % 16];
 }
 const kmSay = (km) => (km < 10 ? `${km.toFixed(1)} kilometres` : `${Math.round(km)} kilometres`);
+
+// Quiet hours (same as hosac-notify): nothing is spoken 21:30–07:00 UK time.
+function ukMinutes(d = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d);
+  return (Number(parts.find((p) => p.type === "hour").value) % 24) * 60 + Number(parts.find((p) => p.type === "minute").value);
+}
+function isQuiet(d = new Date()) { const m = ukMinutes(d); return m >= 21 * 60 + 30 || m < 7 * 60; }
+const ukDate = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(d);
 
 async function getJson(binding, path) {
   const res = await binding.fetch(new Request(`https://internal${path}`, { headers: { Origin: ORIGIN } }));
@@ -228,7 +236,7 @@ async function watch(env) {
     const whenTxt = (t) => new Date(t).toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "long", hour: "numeric", minute: "2-digit" });
     // Log it while it's in force; announce it as soon as it's issued.
     if (!Number.isFinite(from) || from <= now) active.push({ kind: "weather", id, name: `Met Office ${lv} warning`, label: types, lat: home.lat, lon: home.lon, detail: Number.isFinite(to) ? `until ${whenTxt(to)}` : "" });
-    alerts.push({ key: `wxsevere:${id}`, level: "alarm", windowMs: 12 * 3600e3, title: `Met Office ${lv.toUpperCase()} warning: ${types}`,
+    alerts.push({ key: `wxsevere:${id}:${lv}`, level: "alarm", windowMs: 12 * 3600e3, title: `Met Office ${lv.toUpperCase()} warning: ${types}`,
       speech: `Met Office ${lv} weather warning for ${types}, covering your area${Number.isFinite(from) && from > now ? `, from ${whenTxt(from)}` : ""}${Number.isFinite(to) ? ` until ${whenTxt(to)}` : ""}.` });
   }
 
@@ -272,6 +280,31 @@ async function watch(env) {
   // ---- Alexa (Settings → Announce on Alexa: all / alarms / off) ----
   const mode = (await kvGet(env, "alexaMode")) || "all";
   const sent = [];
+  // Alerts that came up during quiet hours, kept for a single 07:00 round-up of whatever is
+  // still going on by then (anything that's over by morning isn't mentioned).
+  let overnight = (await kvGet(env, "overnight")) || [];
+  let overnightChanged = false;
+  if (overnight.length && !isQuiet(new Date(now))) {
+    const activeKeys = new Set(alerts.map((a) => a.key));
+    const still = overnight.filter((o) => activeKeys.has(o.key) && !(mode === "off" || (mode === "alarms" && o.level !== "alarm")));
+    let delivered = true;
+    if (still.length) {
+      const items = still.slice(0, 3).map((o) => String(o.speech || o.title || "").replace(/\.\s*$/, ""));
+      const more = still.length > 3 ? ` And ${still.length - 3} more on the dashboard.` : "";
+      const speech = `Good morning. Still active from overnight: ${items.join(". ")}.${more}`;
+      try {
+        const res = await env.NOTIFY.fetch(new Request("https://internal/notify", { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+          body: JSON.stringify({ key: `morning:${ukDate(new Date(now))}`, level: still.some((o) => o.level === "alarm") ? "alarm" : "soft", title: "Overnight round-up", speech }) }));
+        const j = await res.json().catch(() => ({}));
+        sent.push(`morning round-up (${still.length}): ${j.ok ? (j.skipped || j.via) : j.error}`);
+        delivered = Boolean(j.ok);
+      } catch (e) {
+        delivered = false;
+        errors.push(`notify: ${String(e.message || e).slice(0, 120)}`);
+      }
+    }
+    if (delivered) { overnight = []; overnightChanged = true; }
+  }
   for (const a of alerts) {
     if (mode === "off" || (mode === "alarms" && a.level !== "alarm")) continue;
     const prev = await env.DB.prepare("SELECT at FROM alerted WHERE key = ?").bind(a.key).first();
@@ -281,12 +314,18 @@ async function watch(env) {
         body: JSON.stringify({ key: a.key, level: a.level, title: a.title, speech: a.speech }) }));
       const j = await res.json().catch(() => ({}));
       sent.push(`${a.key}: ${j.ok ? (j.skipped || j.via) : j.error}`);
+      if (j.ok && j.skipped === "quiet hours" && !overnight.some((o) => o.key === a.key)) {
+        overnight.push({ key: a.key, level: a.level, title: a.title, speech: a.speech, at: now });
+        overnight = overnight.slice(-20);
+        overnightChanged = true;
+      }
       if (j.ok) stmts.push(env.DB.prepare("INSERT INTO alerted (key, at) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET at = excluded.at").bind(a.key, now));
     } catch (e) {
       errors.push(`notify: ${String(e.message || e).slice(0, 120)}`);
     }
   }
 
+  if (overnightChanged) stmts.push(kvPut(env, "overnight", overnight));
   const summary = { at: now, home, active: active.length, byKind: active.reduce((m, a) => ((m[a.kind] = (m[a.kind] || 0) + 1), m), {}), alerts: sent, errors };
   stmts.push(kvPut(env, "lastRun", summary));
   await env.DB.batch(stmts);

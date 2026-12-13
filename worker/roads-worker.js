@@ -1,4 +1,4 @@
-// Horizon roads worker (hosac-roads) v0.7
+// Horizon roads worker (hosac-roads) v0.8
 // Unplanned road and lane closures (accidents, breakdowns, emergencies) near you, from the
 // National Highways Road and Lane Closures data service (DATEX II v3.4), free under the Open
 // Government Licence. Covers England's strategic road network: motorways and major A-roads.
@@ -15,9 +15,10 @@
 // National Highways allow 10 calls a minute per key. Reading their (large) DATEX II reply takes more
 // processing than Cloudflare's free plan allows a normal request, so it's done only by
 // POST /refresh, which the round-the-clock watch (hosac-watch) calls every 2 minutes. The result
-// is kept small in KV (binding ROADS_KV) and every other request just reads that.
+// is kept small in KV (binding ROADS_KV) and every other request just reads that. Roadworks are
+// re-read hourly, and an unchanged list isn't written again (saves processing and KV writes).
 
-const VERSION = "0.7";
+const VERSION = "0.8";
 const API = "https://api.data.nationalhighways.co.uk/roads/v2.0/closures";
 const UA = "HOSAC road incidents display (personal, non-commercial; https://andyfrog391.github.io/hosac/)";
 const TTL_MS = 3 * 60 * 1000;
@@ -26,7 +27,7 @@ const TIMEOUT_MS = 12000;
 const MAX_PAGES = 5;
 const MAX_RADIUS_KM = 200;
 const PROBE_MIN_MS = 2 * 60 * 1000;
-const PLANNED_TTL_MS = 15 * 60 * 1000;  // roadworks change slowly; keeps well inside 10 calls a minute
+const PLANNED_TTL_MS = 60 * 60 * 1000;  // roadworks are planned days ahead: hourly is plenty
 const PLANNED_MAX_PAGES = 6;
 const PLANNED_AHEAD_MS = 24 * 3600e3;
 
@@ -37,7 +38,7 @@ const BRIDGES = {
 };
 
 const ALLOWED_ORIGINS = new Set(["https://andyfrog391.github.io"]);
-const ALLOW_LOCAL_TESTING = true;
+const ALLOW_LOCAL_TESTING = false; // true only while testing from this computer
 
 let national = null;      // { at, records, pages, more }  (unplanned)
 let plannedCache = null;  // same shape, planned in the next 24 h
@@ -344,16 +345,27 @@ async function getStored(env, type) {
   if (kv && kv.at) {
     if (type === "planned") plannedCache = kv; else national = kv;
     const age = Date.now() - kv.at;
-    return { ...kv, cache: age < ttl * 2 ? "KV" : "STALE", ...(age > STALE_MAX_MS * 3 ? { warning: `road data ${Math.round(age / 60000)} min old` } : {}) };
+    return { ...kv, cache: age < ttl * 2 ? "KV" : "STALE", ...(age > Math.max(STALE_MAX_MS * 3, ttl * 2) ? { warning: `road data ${Math.round(age / 60000)} min old` } : {}) };
   }
   if (mem) return { ...mem, cache: "STALE" };
   // Nothing stored yet: load directly this once.
   const fresh = await refreshType(env, type);
   return { ...fresh, cache: "MISS" };
 }
-async function refreshType(env, type) {
+// A short fingerprint of a list, so an unchanged one isn't stored again.
+const listSig = (records) => records.map((r) => `${r.id}~${r.status || ""}~${r.end || ""}~${r.fullClosure ? 1 : 0}~${r.lanes || ""}`).sort().join("|");
+const checkedAt = { unplanned: 0, planned: 0 }; // when this copy last checked (may be newer than the stored "at")
+async function refreshType(env, type, stored) {
   const loaded = await runShared(inflight, type, () => loadNational(env, type));
   const value = type === "planned" ? { ...loaded, records: loaded.records.filter(inRegion) } : loaded;
+  value.sig = listSig(value.records);
+  checkedAt[type] = Date.now();
+  // Unchanged: keep what's stored, unless it's getting old (then write anyway, so the "at" stays honest).
+  if (stored && stored.sig === value.sig && Date.now() - stored.at < (type === "planned" ? 3 * PLANNED_TTL_MS : 15 * 60 * 1000)) {
+    const keep = { ...stored, checkedAt: checkedAt[type] };
+    if (type === "planned") plannedCache = keep; else national = keep;
+    return { ...keep, unchanged: true };
+  }
   if (type === "planned") plannedCache = value; else national = value;
   if (env.ROADS_KV) await env.ROADS_KV.put(KV_KEY[type], JSON.stringify(value));
   return value;
@@ -362,11 +374,12 @@ async function refresh(env, only) {
   const out = {};
   for (const [type, every] of [["unplanned", UNPLANNED_REFRESH_MS], ["planned", PLANNED_TTL_MS]]) {
     if (only && only !== type) continue;
+    if (checkedAt[type] && Date.now() - checkedAt[type] < every) { out[type] = `checked ${Math.round((Date.now() - checkedAt[type]) / 1000)} s ago`; continue; }
     const kv = await kvRead(env, type);
     if (kv && kv.at && Date.now() - kv.at < every) { out[type] = `fresh (${Math.round((Date.now() - kv.at) / 1000)} s)`; continue; }
     try {
-      const v = await refreshType(env, type);
-      out[type] = `refreshed: ${v.records.length} records`;
+      const v = await refreshType(env, type, kv);
+      out[type] = `${v.unchanged ? "unchanged" : "refreshed"}: ${v.records.length} records`;
     } catch (err) {
       logFailure(type, err);
       out[type] = `failed: ${String((err && err.message) || err).slice(0, 120)}`;
@@ -514,6 +527,7 @@ export default {
       const near = [];
       for (const r of [...n.records, ...(p ? p.records : [])]) {
         if (r.planned && /suspended|inactive/i.test(r.status || "")) continue;
+        if (r.end && Date.parse(r.end) < Date.now()) continue; // finished since the list was stored
         let d = kmBetween(lat, lon, r.lat, r.lon);
         if (r.line) for (const p of r.line) d = Math.min(d, kmBetween(lat, lon, p[0], p[1]));
         if (d <= km) near.push({ ...r, km: Math.round(d * 10) / 10, now: activeNow(r) });

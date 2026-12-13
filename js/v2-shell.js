@@ -11,7 +11,8 @@
     showStaleBadges: true,
     aircraftTrackingRadiusKm: 105,
     aircraftRadiusAuto: true,      // switch the aircraft range with day / night mode
-    aircraftRadiusDayMi: 60,
+    aircraftRadiusDayMi: 25,         // Monday–Friday daytime (busier skies)
+    aircraftRadiusWeekendDayMi: 50,  // Saturday and Sunday daytime
     aircraftRadiusNightMi: 100,
     circleRadiusKm: 105,
     floodRadiusKm: 12,
@@ -44,6 +45,13 @@
       const merged = Object.assign({}, defaultSettings, parsed);
       if (parsed && parsed.circleRadiusKm == null && parsed.aircraftTrackingRadiusKm != null) {
         merged.circleRadiusKm = Number(parsed.aircraftTrackingRadiusKm) || defaultSettings.circleRadiusKm;
+      }
+      // One-time: weekday days 25 mi, weekend days 50 mi, switching automatically.
+      if (parsed && !parsed.acRangeV2) {
+        merged.aircraftRadiusDayMi = 25;
+        merged.aircraftRadiusWeekendDayMi = 50;
+        merged.aircraftRadiusAuto = true;
+        merged.acRangeV2 = true;
       }
       // One-time move from the old 30 km default to 15 km (a value you chose yourself is kept).
       if (parsed && !parsed.wxRadiusV2) {
@@ -85,10 +93,13 @@
     });
   }
 
-  // Day / night aircraft range: a tighter circle by day, a wider one at night when the sky is quieter.
+  // Day / night aircraft range: a tighter circle by day (tighter still on busy weekdays), a wider
+  // one at night when the sky is quieter.
+  const isWeekend = (d = new Date()) => d.getDay() === 0 || d.getDay() === 6;
   function applyDayNightAircraftRadius(isNight) {
     if (!state.settings.aircraftRadiusAuto) return false;
-    const mi = Number(isNight ? state.settings.aircraftRadiusNightMi : state.settings.aircraftRadiusDayMi);
+    const dayMi = isWeekend() ? (state.settings.aircraftRadiusWeekendDayMi ?? defaultSettings.aircraftRadiusWeekendDayMi) : state.settings.aircraftRadiusDayMi;
+    const mi = Number(isNight ? state.settings.aircraftRadiusNightMi : dayMi);
     if (!Number.isFinite(mi) || mi <= 0) return false;
     const km = Math.round(mi * KM_PER_MILE * 10) / 10;
     if (Math.abs((Number(state.settings.aircraftTrackingRadiusKm) || 0) - km) < 0.05) return false;
@@ -1153,8 +1164,11 @@
               <span>Change with day / night mode</span>
             </label>
             <div style="display:flex;gap:10px;align-items:center;">
-              <label style="display:flex;align-items:center;gap:4px;">☀ Day
+              <label style="display:flex;align-items:center;gap:4px;">☀ Weekdays
                 <input type="number" id="opt-aircraft-radius-day" min="5" max="370" step="5" value="${state.settings.aircraftRadiusDayMi}" style="width:64px;padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;"> mi
+              </label>
+              <label style="display:flex;align-items:center;gap:4px;">☀ Weekends
+                <input type="number" id="opt-aircraft-radius-weekend" min="5" max="370" step="5" value="${state.settings.aircraftRadiusWeekendDayMi ?? 50}" style="width:64px;padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;"> mi
               </label>
               <label style="display:flex;align-items:center;gap:4px;">🌙 Night
                 <input type="number" id="opt-aircraft-radius-night" min="5" max="370" step="5" value="${state.settings.aircraftRadiusNightMi}" style="width:64px;padding:4px 6px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;"> mi
@@ -1274,7 +1288,7 @@
       if (applyDayNightAircraftRadius(themeIsNight())) syncTrackingRadiusGlobals();
       renderSettingsOverlay(container);
     });
-    [["opt-aircraft-radius-day", "aircraftRadiusDayMi"], ["opt-aircraft-radius-night", "aircraftRadiusNightMi"]].forEach(([id, key]) => {
+    [["opt-aircraft-radius-day", "aircraftRadiusDayMi"], ["opt-aircraft-radius-weekend", "aircraftRadiusWeekendDayMi"], ["opt-aircraft-radius-night", "aircraftRadiusNightMi"]].forEach(([id, key]) => {
       document.getElementById(id)?.addEventListener("change", (e) => {
         const val = Math.max(5, Math.min(370, Number(e.target.value) || defaultSettings[key]));
         e.target.value = String(val);
@@ -1710,6 +1724,13 @@
       invalidateAllMaps();
       syncHealthUI();
     });
+    // Weekday ↔ weekend changeover (and anything else the theme event missed): check now and then.
+    setInterval(() => {
+      if (applyDayNightAircraftRadius(themeIsNight())) {
+        syncTrackingRadiusGlobals();
+        if (state.activeOverlay === "settings") rerenderActiveOverlay();
+      }
+    }, 10 * 60 * 1000);
 
     // alerts.js only writes the count into #nav-alert-count; the badge starts with the .hidden class,
     // so show it whenever the count is above zero.

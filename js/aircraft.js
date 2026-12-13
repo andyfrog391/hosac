@@ -5,6 +5,8 @@
     // Every 5 s: the map glides aircraft along between fixes, so this looks as smooth as 3.5 s did,
     // and it keeps HOSAC under adsb.lol's rate limit (the Worker caches each circle for 4 s).
     const AIRCRAFT_REFRESH_MS = 5000;
+    // Map zoom steps: snap to quarter levels, +/− buttons move half a level, mouse wheel needs more scrolling per level.
+    const FINE_ZOOM = { snap: 0.25, delta: 0.5, wheelPx: 120 };
     const WORKER_TIMEOUT_MS = 6500;
 
     const MILES_PER_NM = 1.15078;
@@ -2300,7 +2302,7 @@
         const safeLon = Number.isFinite(Number(lon)) ? Number(lon) : -2.533;
 
         if (!avioMap) {
-            avioMap = L.map("avioframe-map", { zoomControl: false }).setView([safeLat, safeLon], 6);
+            avioMap = L.map("avioframe-map", { zoomControl: false, zoomSnap: FINE_ZOOM.snap, zoomDelta: FINE_ZOOM.delta, wheelPxPerZoomLevel: FINE_ZOOM.wheelPx }).setView([safeLat, safeLon], 6);
             window.avioMap = avioMap;
             bindAvioZoomButtons();
             L.tileLayer(OSM_TILE_URL, {
@@ -3255,7 +3257,11 @@
         if (!aircraftMap) {
             aircraftMap = L.map("aircraft-map", {
                 zoomControl: true,
-                preferCanvas: false
+                preferCanvas: false,
+                // Finer zoom: + / − move half a level (about 1.4×, not 2×); pinch and wheel settle on quarter levels.
+                zoomSnap: FINE_ZOOM.snap,
+                zoomDelta: FINE_ZOOM.delta,
+                wheelPxPerZoomLevel: FINE_ZOOM.wheelPx
             }).setView([coords.lat, coords.lon], 8);
 
             window.aircraftMap = aircraftMap;
@@ -3306,13 +3312,12 @@
                 aircraftMap.invalidateSize();
                 const size = aircraftMap.getSize();
                 if (!size || size.x < 50 || size.y < 50) return;
-                // Whole zoom levels keep the tiles crisp; round up when the circle nearly fits, so it
-                // fills the map rather than sitting small in the middle (its edge may just touch the sides).
+                // Fit the circle in quarter-level steps, so it fills the map without being cut off.
                 const bounds = aircraftRadiusCircle.getBounds();
                 aircraftMap.options.zoomSnap = 0.05;
                 const exact = aircraftMap.getBoundsZoom(bounds, false, L.point(16, 16));
-                aircraftMap.options.zoomSnap = 1;
-                aircraftMap.setView(bounds.getCenter(), Math.floor(exact + 0.4), { animate: true });
+                aircraftMap.options.zoomSnap = FINE_ZOOM.snap;
+                aircraftMap.setView(bounds.getCenter(), Math.floor(exact / FINE_ZOOM.snap) * FINE_ZOOM.snap, { animate: true });
             } catch (_) {}
         }, 400);
     }

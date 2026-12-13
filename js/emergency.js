@@ -26,6 +26,14 @@
   // keeps the log even when this screen is off. Its log is shown when it's reachable; this screen's
   // own log is the fallback.
   const WATCH_URL = "https://hosac-watch.andrew-froggatt01.workers.dev";
+  // The watch needs the Horizon passphrase (Settings → Round-the-clock watch), kept on this screen only.
+  const HORIZON_KEY_STORE = "hosac_horizon_key_v1";
+  function watchHeaders() {
+    let k = "";
+    try { k = localStorage.getItem(HORIZON_KEY_STORE) || ""; } catch (_) {}
+    return { "Content-Type": "application/json", "X-Horizon-Key": k };
+  }
+  let watchAuthError = null; // "passphrase" / "no-passphrase-set" when the watch refused us
   let serverLog = null, serverLogAt = 0, watchLastRun = 0, watchError = null;
 
   let roads = [];
@@ -274,8 +282,15 @@
   function watchHealthy() { return Boolean(watchLastRun && Date.now() - watchLastRun < 8 * 60e3); }
   async function pollWatch() {
     try {
-      const res = await fetch(`${WATCH_URL}/activity`, { cache: "no-store" });
+      const res = await fetch(`${WATCH_URL}/activity`, { cache: "no-store", headers: watchHeaders() });
       const j = await res.json();
+      watchAuthError = (j.error === "passphrase" || j.error === "no-passphrase-set") ? j.error : null;
+      if (watchAuthError) {
+        // The watch still runs and announces; this screen just can't see its log or settings.
+        try { window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth && window.HOSAC_V2.updateFeedHealth("watch", "offline", watchAuthError === "passphrase" ? "Enter the Horizon passphrase in Settings to see the watch" : "Passphrase not set on hosac-watch yet (Cloudflare secret HORIZON_KEY)"); } catch (_) {}
+        if (root) paint();
+        return;
+      }
       if (!j.ok) throw new Error(j.error || `HTTP ${res.status}`);
       serverLog = (j.activity || []).map((e) => ({ ...e, track: e.track || [] }));
       serverLogAt = Date.now();
@@ -291,16 +306,32 @@
     }
     if (root) paint();
   }
-  // Tell the watch where home is and how Alexa should announce (Settings → Announce on Alexa).
-  let homeSent = null;
-  function sendHome(force) {
-    const h = home();
+  // Tell the watch how Alexa should announce (Settings → Announce on Alexa). Where home is only
+  // changes with the "Set watch home" button, so a phone opened elsewhere can't move it.
+  let modeSent = null;
+  function syncPrefs(force) {
     let mode = "all";
     try { mode = (window.HOSAC_V2 && window.HOSAC_V2.getAlertPrefs().alexaMode) || "all"; } catch (_) {}
-    if (!force && homeSent && homeSent.mode === mode && Math.abs(homeSent.lat - h.lat) < 0.002 && Math.abs(homeSent.lon - h.lon) < 0.002) return;
-    homeSent = { ...h, mode };
-    fetch(`${WATCH_URL}/home`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat: h.lat, lon: h.lon, alexaMode: mode }) }).catch(() => { homeSent = null; });
+    if (!force && modeSent === mode) return;
+    modeSent = mode;
+    fetch(`${WATCH_URL}/home`, { method: "POST", headers: watchHeaders(), body: JSON.stringify({ alexaMode: mode }) })
+      .then((r) => r.json()).then((j) => { if (!j.ok) modeSent = null; }).catch(() => { modeSent = null; });
   }
+  async function watchCall(method, body) {
+    try {
+      const res = await fetch(`${WATCH_URL}/home`, { method, headers: watchHeaders(), cache: "no-store", body: body ? JSON.stringify(body) : undefined });
+      return await res.json();
+    } catch (err) { return { ok: false, error: "unreachable", detail: String((err && err.message) || err) }; }
+  }
+  const getWatchHome = () => watchCall("GET");
+  const setWatchHome = () => { const h = home(); return watchCall("POST", { setHome: true, lat: h.lat, lon: h.lon }); };
+  function setPassphrase(k) {
+    try { if (k) localStorage.setItem(HORIZON_KEY_STORE, String(k)); else localStorage.removeItem(HORIZON_KEY_STORE); } catch (_) {}
+    modeSent = null;
+    syncPrefs(true);
+    pollWatch();
+  }
+  const hasPassphrase = () => { try { return Boolean(localStorage.getItem(HORIZON_KEY_STORE)); } catch (_) { return false; } };
 
   function logSectionHtml() {
     const list = shownActivity();
@@ -444,7 +475,7 @@
       if (lg.hasAttribute("data-emg-clearlog")) {
         activity = activity.filter((x) => !x.ended);
         saveLog();
-        if (serverLog) { serverLog = serverLog.filter((x) => !x.ended); fetch(`${WATCH_URL}/clear`, { method: "POST" }).catch(() => {}); }
+        if (serverLog) { serverLog = serverLog.filter((x) => !x.ended); fetch(`${WATCH_URL}/clear`, { method: "POST", headers: watchHeaders() }).catch(() => {}); }
         if (replayLayer) replayLayer.clearLayers();
         shownLog = null;
         paint();
@@ -471,10 +502,9 @@
     layer.eachLayer((m) => { if (m._emgKey === key && m.openPopup) m.openPopup(); });
   }
 
-  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity, watchHealthy, syncPrefs: () => sendHome(true) };
-  setTimeout(() => { sendHome(); pollWatch(); }, 8000);
+  window.HOSACEmergency = { render, stop, alertEvents, activeCount, refreshRoads: pollRoads, roads: () => roads, activity: () => activity, watchHealthy, syncPrefs: () => syncPrefs(true), getWatchHome, setWatchHome, setPassphrase, hasPassphrase, kmFromHere: (lat, lon) => { const h = home(); return kmBetween(h.lat, h.lon, lat, lon); } };
+  setTimeout(() => { syncPrefs(); pollWatch(); }, 8000);
   setInterval(pollWatch, 2 * 60 * 1000);
-  window.addEventListener("hosac:location-updated", () => setTimeout(sendHome, 5000));
   window.addEventListener("hosac:ships", publish);
   window.addEventListener("hosac:traffic", publish);
   window.addEventListener("hosac:refresh-all", () => pollRoads());

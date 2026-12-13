@@ -1,4 +1,4 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.4
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.5
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) near home
@@ -6,15 +6,23 @@
 //   - road closures and accidents nearby, and the Severn crossings (National Highways via hosac-roads)
 //   - Met Office Amber and Red weather warnings that cover home (via hosac-metoffice-warnings)
 // Keeps a 48-hour activity log with tracks (D1 database), and sends Alexa announcements through
-// hosac-notify (which handles quiet hours).
+// hosac-notify (which handles quiet hours). hosac-notify has no public address: screens reach
+// Alexa through this Worker.
 //
 // Bindings (set by the deploy): DB (D1 "hosac-watch"), AIRCRAFT, SHIPS, ROADS, NOTIFY, METOFFICE (service bindings).
-// GET  /activity   →  last 24 h of activity (Horizon only)
-// POST /home       →  { lat, lon, alexaMode } where "home" is, and Settings → Announce on Alexa (all / alarms / off)
+// Secret: HORIZON_KEY, the passphrase. Every endpoint except /health needs it in the
+// X-Horizon-Key header (screens keep it in Settings). Without the secret set, they all refuse.
+// GET  /activity   →  last 24 h of activity
+// GET  /home       →  { home, alexaMode }
+// POST /home       →  { alexaMode } (Settings → Announce on Alexa: all / alarms / off), and
+//                     { setHome: true, lat, lon } only from the "Set watch home" button
+// POST /notify     →  passed on to hosac-notify (a screen's own alert)
+// POST /test       →  Alexa test, via hosac-notify
 // POST /clear      →  delete finished entries
-// GET  /health     →  last run and what it saw
+// POST /run        →  run a check now
+// GET  /health     →  last run and what it saw (no passphrase needed; no locations in it)
 
-const VERSION = "0.4";
+const VERSION = "0.5";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_RADIUS_NM = 60;
@@ -34,7 +42,16 @@ const EMERGENCY_SQUAWKS = { "7700": "General emergency", "7600": "Radio failure"
 const ALLOWED_ORIGINS = new Set([ORIGIN]);
 function originOk(o) { return Boolean(o) && (ALLOWED_ORIGINS.has(o) || o === "null" || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o)); }
 function json(body, status, origin) {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin || "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" } });
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin || "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Horizon-Key", Vary: "Origin" } });
+}
+// Passphrase check (same time whatever the guess, so it can't be worked out letter by letter).
+function keyOk(request, env) {
+  const want = String(env.HORIZON_KEY || "");
+  const got = String(request.headers.get("X-Horizon-Key") || "");
+  if (!want) return false;
+  let diff = want.length ^ got.length;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ got.charCodeAt(i % Math.max(got.length, 1));
+  return diff === 0;
 }
 
 function kmBetween(a, b, c, d) {
@@ -286,15 +303,27 @@ export default {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin");
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": originOk(origin) ? origin : "", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" } });
+      return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": originOk(origin) ? origin : "", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, X-Horizon-Key", Vary: "Origin" } });
     }
     if (url.pathname === "/health") {
       await ensureSchema(env);
       const last = await kvGet(env, "lastRun");
-      return json({ ok: true, version: VERSION, lastRun: last ? { at: new Date(last.at).toISOString(), ageSec: Math.round((Date.now() - last.at) / 1000), active: last.active, byKind: last.byKind, alerts: last.alerts, errors: last.errors } : null }, 200, null);
+      return json({ ok: true, version: VERSION, lastRun: last ? { at: new Date(last.at).toISOString(), ageSec: Math.round((Date.now() - last.at) / 1000), active: last.active, byKind: last.byKind, alertsSent: (last.alerts || []).length, errors: last.errors } : null }, 200, null);
     }
     if (!originOk(origin)) return json({ ok: false, error: "Forbidden" }, 403, null);
+    if (!env.HORIZON_KEY) return json({ ok: false, error: "no-passphrase-set", detail: "Add the HORIZON_KEY secret to hosac-watch" }, 401, origin);
+    if (!keyOk(request, env)) return json({ ok: false, error: "passphrase", detail: "Wrong or missing Horizon passphrase (Settings)" }, 401, origin);
     await ensureSchema(env);
+
+    // A screen's Alexa announcement or test, handed to hosac-notify (which has no public address).
+    if ((url.pathname === "/notify" || url.pathname === "/test") && request.method === "POST") {
+      const body = await request.text();
+      const res = await env.NOTIFY.fetch(new Request(`https://internal${url.pathname}`, { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/json" }, body: body.slice(0, 4000) }));
+      return new Response(await res.text(), { status: res.status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": origin, Vary: "Origin" } });
+    }
+    if (url.pathname === "/home" && request.method === "GET") {
+      return json({ ok: true, home: (await kvGet(env, "home")) || DEFAULT_HOME, alexaMode: (await kvGet(env, "alexaMode")) || "all" }, 200, origin);
+    }
 
     if (url.pathname === "/activity" && request.method === "GET") {
       const since = Date.now() - 24 * 3600e3;
@@ -304,12 +333,15 @@ export default {
     }
     if (url.pathname === "/home" && request.method === "POST") {
       const b = await request.json().catch(() => ({}));
-      const lat = Number(b.lat), lon = Number(b.lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return json({ ok: false, error: "bad lat/lon" }, 400, origin);
-      const prev = (await kvGet(env, "home")) || DEFAULT_HOME;
-      if (kmBetween(prev.lat, prev.lon, lat, lon) > 0.2) await kvPut(env, "home", { lat: +lat.toFixed(4), lon: +lon.toFixed(4) }).run();
+      // Home only moves when asked outright (Settings → Set watch home), never because a screen
+      // somewhere else (a phone away with work) opened Horizon.
+      if (b.setHome === true) {
+        const lat = Number(b.lat), lon = Number(b.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return json({ ok: false, error: "bad lat/lon" }, 400, origin);
+        await kvPut(env, "home", { lat: +lat.toFixed(4), lon: +lon.toFixed(4) }).run();
+      }
       if (["all", "alarms", "off"].includes(b.alexaMode)) await kvPut(env, "alexaMode", b.alexaMode).run();
-      return json({ ok: true }, 200, origin);
+      return json({ ok: true, home: (await kvGet(env, "home")) || DEFAULT_HOME, alexaMode: (await kvGet(env, "alexaMode")) || "all" }, 200, origin);
     }
     if (url.pathname === "/clear" && request.method === "POST") {
       await env.DB.prepare("DELETE FROM activity WHERE ended = 1").run();

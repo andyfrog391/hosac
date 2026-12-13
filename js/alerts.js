@@ -1128,9 +1128,18 @@
     }
   }
 
-  // Alexa (hosac-notify Worker → Voice Monkey; Notify Me during quiet hours). Each screen sends its
-  // own copy; the Worker passes each alert on once.
-  const NOTIFY_URL = "https://hosac-notify.andrew-froggatt01.workers.dev";
+  // Alexa (hosac-watch → hosac-notify → Voice Monkey; Notify Me during quiet hours). Each screen
+  // sends its own copy; hosac-notify passes each alert on once. hosac-notify has no public address,
+  // so screens go through the watch, which needs the Horizon passphrase (Settings).
+  const NOTIFY_URL = "https://hosac-watch.andrew-froggatt01.workers.dev";
+  const HORIZON_KEY_STORE = "hosac_horizon_key_v1";
+  function horizonHeaders() {
+    let k = "";
+    try { k = localStorage.getItem(HORIZON_KEY_STORE) || ""; } catch (_) {}
+    return { "Content-Type": "application/json", "X-Horizon-Key": k };
+  }
+  const passphraseProblem = (j) => j && (j.error === "passphrase" || j.error === "no-passphrase-set");
+  const passphraseText = (j) => j.error === "no-passphrase-set" ? "Passphrase not set on hosac-watch yet (Cloudflare secret HORIZON_KEY)" : "Enter the Horizon passphrase in Settings";
   function alexaHealth(st, d) {
     try { if (window.HOSAC_V2 && window.HOSAC_V2.updateFeedHealth) window.HOSAC_V2.updateFeedHealth("alexa", st, d); } catch (_) {}
   }
@@ -1144,20 +1153,22 @@
     const list = fresh.filter((ev) => (mode === "all" || ev.urgent || ev.alarm) && !(watchOn && watched.test(ev.key))).slice(0, 3);
     for (const ev of list) {
       fetch(`${NOTIFY_URL}/notify`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: horizonHeaders(),
         body: JSON.stringify({ key: ev.key, level: ev.urgent || ev.alarm ? "alarm" : "soft", title: ev.title, body: ev.body, speech: ev.speech || "" })
       }).then((r) => r.json()).then((j) => {
         if (j.ok && j.skipped) alexaHealth("live", `Last alert not sent (${j.skipped}) · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
         else if (j.ok) alexaHealth("live", `Last alert sent via ${j.via} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+        else if (passphraseProblem(j)) alexaHealth("offline", passphraseText(j));
         else if (/not set|No Voice Monkey Speaker/i.test(j.error || "")) alexaHealth("idle", /Speaker/.test(j.error) ? "No Voice Monkey Speaker yet (app.voicemonkey.io/speakers)" : "Voice Monkey not set up yet (VM_TOKEN on hosac-notify)");
         else alexaHealth("offline", `Failed: ${j.error || "unknown"}`);
-      }).catch((err) => alexaHealth("offline", `hosac-notify unreachable (${err && err.message || err})`));
+      }).catch((err) => alexaHealth("offline", `hosac-watch unreachable (${err && err.message || err})`));
     }
   }
   window.HOSAC_testAlexa = async function () {
     try {
-      const r = await fetch(`${NOTIFY_URL}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const r = await fetch(`${NOTIFY_URL}/test`, { method: "POST", headers: horizonHeaders(), body: "{}" });
       const j = await r.json();
+      if (passphraseProblem(j)) { alexaHealth("offline", passphraseText(j)); return { ok: false, error: passphraseText(j) }; }
       if (j.ok) alexaHealth("live", `Test sent via ${j.via}`);
       else if (j.error !== "quiet-hours") alexaHealth("offline", `Test failed: ${j.error}`);
       return j;

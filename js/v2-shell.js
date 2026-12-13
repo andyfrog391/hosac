@@ -1376,6 +1376,20 @@
           <button type="button" id="v2-test-alexa-btn" style="${ACTION_BTN_STYLE}">Test Alexa</button>
         </label>
         <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">Through Voice Monkey (token set on the hosac-notify Worker; speaks on every Voice Monkey Speaker). Nothing is spoken 21:30–07:00; if Notify Me is set up, those alerts arrive as a silent Alexa notification instead. <span id="opt-alexa-note"></span></p>
+        <div style="margin:8px 0;padding:8px 10px;border:1px solid #334155;border-radius:8px;">
+          <div style="font-size:13px;font-weight:700;margin-bottom:4px;">🛰 Round-the-clock watch</div>
+          <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;">
+            <span>Horizon passphrase</span>
+            <input type="password" id="opt-horizon-key" autocomplete="off" placeholder="${window.HOSACEmergency && window.HOSACEmergency.hasPassphrase && window.HOSACEmergency.hasPassphrase() ? "•••••• (saved)" : "Not entered"}" style="padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;width:170px;">
+            <button type="button" id="opt-horizon-key-save" style="${ACTION_BTN_STYLE}">Save</button>
+          </label>
+          <p style="margin:4px 0;font-size:12px;color:#94a3b8;">The same passphrase as the HORIZON_KEY secret on hosac-watch in Cloudflare. Kept on this screen only. Without it this screen can't send Alexa alerts or see the watch's log; the watch itself keeps announcing either way. <span id="opt-horizon-key-note"></span></p>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;margin-top:6px;">
+            <span>Watch home: <strong id="opt-watch-home">checking…</strong></span>
+            <button type="button" id="opt-watch-home-set" style="${ACTION_BTN_STYLE}">Set watch home to this location</button>
+          </div>
+          <p style="margin:4px 0 0;font-size:12px;color:#94a3b8;">The watch only moves home when you press this, so opening Horizon somewhere else doesn't change it. <span id="opt-watch-home-note"></span></p>
+        </div>
         <div class="v2-overlay-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
           <button type="button" id="v2-test-alert-btn" style="${ACTION_BTN_STYLE}">Test Alert</button>
           <small id="opt-alert-notify-note" style="color:#94a3b8;"></small>
@@ -1532,6 +1546,54 @@
       saveSettings();
       try { if (window.HOSACEmergency && window.HOSACEmergency.syncPrefs) window.HOSACEmergency.syncPrefs(); } catch (_) {}
     });
+    // Round-the-clock watch: passphrase and home.
+    const emg = window.HOSACEmergency;
+    const homeEl = document.getElementById("opt-watch-home");
+    const showWatchHome = async () => {
+      if (!homeEl || !emg || !emg.getWatchHome) return;
+      const j = await emg.getWatchHome();
+      if (!document.body.contains(homeEl)) return;
+      if (j.ok && j.home) {
+        const km = emg.kmFromHere(j.home.lat, j.home.lon);
+        homeEl.textContent = `${j.home.lat.toFixed(3)}, ${j.home.lon.toFixed(3)} · ${km < 1 ? "here" : `${km < 10 ? km.toFixed(1) : Math.round(km)} km from this screen`}`;
+      } else {
+        homeEl.textContent = j.error === "passphrase" ? "enter the passphrase first" : j.error === "no-passphrase-set" ? "passphrase not set in Cloudflare yet" : "couldn't reach the watch";
+      }
+    };
+    showWatchHome();
+    document.getElementById("opt-horizon-key-save")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("opt-horizon-key");
+      const v = String(inp && inp.value || "").trim();
+      const note = document.getElementById("opt-horizon-key-note");
+      if (!v) { if (note) note.textContent = "Type the passphrase first."; return; }
+      if (emg && emg.setPassphrase) emg.setPassphrase(v);
+      if (inp) { inp.value = ""; inp.placeholder = "•••••• (saved)"; }
+      if (note) note.textContent = "Saved. Checking…";
+      setTimeout(async () => {
+        await showWatchHome();
+        const j = emg && emg.getWatchHome ? await emg.getWatchHome() : {};
+        if (note) note.textContent = j.ok ? "✓ Saved and accepted by the watch." : j.error === "passphrase" ? "✗ The watch didn't accept it. Check it matches the Cloudflare secret." : j.error === "no-passphrase-set" ? "Saved. The watch has no passphrase set yet." : "Saved, but couldn't reach the watch.";
+      }, 300);
+    });
+    let homeArmed = 0;
+    document.getElementById("opt-watch-home-set")?.addEventListener("click", async (e) => {
+      e.preventDefault();
+      const btn = e.currentTarget;
+      const note = document.getElementById("opt-watch-home-note");
+      if (Date.now() - homeArmed > 5000) {
+        homeArmed = Date.now();
+        btn.textContent = "Tap again to confirm";
+        setTimeout(() => { if (Date.now() - homeArmed >= 5000) btn.textContent = "Set watch home to this location"; }, 5100);
+        return;
+      }
+      homeArmed = 0;
+      btn.textContent = "Set watch home to this location";
+      const j = emg && emg.setWatchHome ? await emg.setWatchHome() : { ok: false };
+      if (note) note.textContent = j.ok ? "✓ Watch home updated." : `✗ ${j.error === "passphrase" ? "Enter the passphrase first." : j.detail || j.error || "Failed"}`;
+      showWatchHome();
+    });
+
     document.getElementById("v2-test-alexa-btn")?.addEventListener("click", async (e) => {
       e.preventDefault();
       const note = document.getElementById("opt-alexa-note");

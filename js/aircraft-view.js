@@ -13,6 +13,8 @@
  *
  * Cockpit: Forward / Left / Right are framed by the inside of the aircraft, matched to its type
  * (aircraft-cockpit.js). The "Cockpit" button turns the frame off and on (remembered).
+ * Its screens, needles and HUD follow the aircraft (speed, height, heading, climb, bank); after
+ * dark the cockpit dims but the screens stay lit.
  * In turns, the side views tip down or up with the bank, as they would from a real side window.
  *
  * Used by aircraft.js:  HOSAC_AircraftView.open(container, ac) · .update(ac, signalLost) · .close()
@@ -151,22 +153,25 @@
       .acv-map .maplibregl-ctrl-attrib { font-size:9px; background:rgba(15,23,42,.55); color:#cbd5e1; }
       .acv-map .maplibregl-ctrl-attrib a { color:#cbd5e1; }
       .acv-dim { position:absolute; inset:0; z-index:1; pointer-events:none; background:#020617; opacity:0; transition:opacity 1s; }
-      .acv-cockpit { position:absolute; inset:0; z-index:1; pointer-events:none; }
-      .acv-cockpit svg { display:block; width:100%; height:100%; }
-      .acv-cockpit [data-acv-att] { transition:transform 1.5s ease-out; }
-      .acv-root .maplibregl-marker { z-index:2; } /* your location stays in front of the cockpit frame */
-      .acv-views { position:absolute; top:10px; left:50%; transform:translateX(-50%); display:flex; gap:6px; z-index:3; }
+      .acv-cockpit, .acv-cockpit-live, .acv-cockpit-front { position:absolute; inset:0; z-index:2; pointer-events:none; }
+      .acv-cockpit, .acv-cockpit-front { contain:strict; will-change:transform; filter:brightness(calc(1 - .72 * var(--cp-night, 0))); }
+      .acv-cockpit-live { contain:strict; }
+      .acv-cockpit svg, .acv-cockpit-live svg, .acv-cockpit-front svg { display:block; width:100%; height:100%; }
+      .acv-cockpit-live [data-cp-att], .acv-cockpit-live [data-cp-rose], .acv-cockpit-live [data-cp-needle], .acv-cockpit-live [data-cp-bank] { transition:transform 1.4s ease-out; }
+      .acv-cockpit-live .cp-refl { opacity:calc(.05 + .32 * var(--cp-night, 0)); }
+      .acv-root .maplibregl-marker { z-index:3; } /* your location stays in front of the cockpit */
+      .acv-views { position:absolute; top:10px; left:50%; transform:translateX(-50%); display:flex; gap:6px; z-index:4; }
       .acv-views button { min-height:40px; min-width:72px; padding:6px 14px; border-radius:999px; border:2px solid rgba(248,250,252,.45);
         background:rgba(15,23,42,.72); color:#f8fafc; font:700 14px/1 system-ui,-apple-system,sans-serif; cursor:pointer; touch-action:manipulation; }
       .acv-views button.on { background:#ea580c; border-color:#fdba74; }
       .acv-views button.acv-cp { margin-left:8px; }
       .acv-views button.acv-cp.on { background:#0f766e; border-color:#5eead4; }
-      .acv-hud { position:absolute; left:10px; bottom:26px; z-index:3; display:flex; gap:8px; pointer-events:none; }
+      .acv-hud { position:absolute; left:10px; bottom:26px; z-index:4; display:flex; gap:8px; pointer-events:none; }
       .acv-hud div { background:rgba(15,23,42,.72); color:#f8fafc; border-radius:8px; padding:5px 9px; font:700 13px/1.15 ui-monospace,Menlo,Consolas,monospace; }
       .acv-hud small { display:block; font:600 9px/1 system-ui,sans-serif; letter-spacing:.08em; color:#94a3b8; margin-bottom:2px; }
       .acv-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px;
-        color:#cbd5e1; font:600 14px/1.4 system-ui,sans-serif; z-index:2; pointer-events:none; }
-      .acv-lost { position:absolute; top:58px; left:50%; transform:translateX(-50%); z-index:3; background:rgba(127,29,29,.85); color:#fee2e2;
+        color:#cbd5e1; font:600 14px/1.4 system-ui,sans-serif; z-index:4; pointer-events:none; }
+      .acv-lost { position:absolute; top:58px; left:50%; transform:translateX(-50%); z-index:4; background:rgba(127,29,29,.85); color:#fee2e2;
         border-radius:6px; padding:4px 10px; font:700 12px/1.2 system-ui,sans-serif; display:none; }
       .acv-reticle { position:absolute; left:50%; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px; z-index:2; pointer-events:none;
         border:2px solid rgba(250,204,21,.85); border-radius:50%; display:none; }
@@ -175,7 +180,7 @@
       .acv-home .stem { width:4px; height:40px; background:linear-gradient(#fff, rgba(255,255,255,.15)); border-radius:2px; }
       .acv-home .pin { width:28px; height:28px; border-radius:50%; background:#f97316; border:4px solid #fff; animation:acvPulse 1.6s infinite; }
       @keyframes acvPulse { 0% { box-shadow:0 0 0 0 rgba(249,115,22,.85); } 70% { box-shadow:0 0 0 26px rgba(249,115,22,0); } 100% { box-shadow:0 0 0 0 rgba(249,115,22,0); } }
-      .acv-edge { position:absolute; z-index:3; display:none; align-items:center; gap:8px; transform:translate(-50%,-50%); pointer-events:none;
+      .acv-edge { position:absolute; z-index:4; display:none; align-items:center; gap:8px; transform:translate(-50%,-50%); pointer-events:none;
         background:#f97316; color:#fff; border:2px solid #fff; border-radius:999px; padding:6px 14px 6px 8px; font:800 16px/1.15 system-ui,sans-serif; white-space:nowrap;
         box-shadow:0 3px 10px rgba(0,0,0,.55); animation:acvEdgePulse 1.6s infinite; }
       .acv-edge .arr { display:inline-block; width:0; height:0; border-left:11px solid transparent; border-right:11px solid transparent; border-bottom:18px solid #fff; }
@@ -192,8 +197,10 @@
     root.className = "acv-root";
     root.innerHTML = `
       <div class="acv-map"></div>
-      <div class="acv-cockpit"></div>
       <div class="acv-dim"></div>
+      <div class="acv-cockpit"></div>
+      <div class="acv-cockpit-live"></div>
+      <div class="acv-cockpit-front"></div>
       <div class="acv-reticle"></div>
       <div class="acv-msg">Loading view from the aircraft…</div>
       <div class="acv-views" role="group" aria-label="View direction">
@@ -240,19 +247,28 @@
     const want = cockpitOn && cockpit && window.HOSAC_Cockpit && w > 50 && h > 50 ? `${cockpit.kind}|${viewName}|${w}|${h}` : "";
     if (want === cockpitDrawn) return;
     cockpitDrawn = want;
-    let html = "";
-    if (want) { try { html = window.HOSAC_Cockpit.svg(cockpit.kind, viewName, w, h); } catch (err) { console.warn("aircraft view: cockpit", err); } }
-    box.innerHTML = html;
-    if (html) { setAttitude(); if (fix) updateHud(fix); }
+    let out = { frame: "", live: "", front: "" };
+    if (want) { try { out = window.HOSAC_Cockpit.svg(cockpit.kind, viewName, w, h); } catch (err) { console.warn("aircraft view: cockpit", err); } }
+    box.innerHTML = out.frame || "";
+    const lv = root.querySelector(".acv-cockpit-live");
+    if (lv) lv.innerHTML = out.live || "";
+    const fr = root.querySelector(".acv-cockpit-front");
+    if (fr) fr.innerHTML = out.front || "";
+    pushLive();
   }
 
-  // The attitude displays in the cockpit lean with the estimated bank.
-  function setAttitude() {
-    if (!root) return;
-    root.querySelectorAll(".acv-cockpit [data-acv-att]").forEach((g) => {
-      g.style.transformOrigin = `${g.getAttribute("data-cx")}px ${g.getAttribute("data-cy")}px`;
-      g.style.transform = `rotate(${(-bankDeg).toFixed(1)}deg)`;
-    });
+  // Screens, needles and HUD follow the aircraft. Pitch is estimated from the climb rate.
+  function pushLive() {
+    const lv = root && root.querySelector(".acv-cockpit-live");
+    if (!lv || !lv.firstChild || !fix || !window.HOSAC_Cockpit) return;
+    let pitch = 0;
+    if (!fix.onGround && fix.gsKt > 30) {
+      pitch = Math.atan(((fix.vs || 0) * 0.00508) / (fix.gsKt * KT_TO_MS)) * 180 / Math.PI + 2;
+      pitch = clamp(pitch, -15, 20);
+    }
+    try {
+      window.HOSAC_Cockpit.live(lv, { alt: fix.altFt, gs: fix.gsKt, hdg: fix.track, vs: fix.vs, bank: bankDeg, pitch, onGround: fix.onGround });
+    } catch (err) { console.warn("aircraft view: cockpit instruments", err); }
   }
 
   function setCockpitType(ac) {
@@ -381,6 +397,7 @@
       altFt: onGround ? 0 : (Number.isFinite(Number(ac.alt_baro)) ? Number(ac.alt_baro) : (Number.isFinite(altFt) ? altFt : null)),
       gsMs: Number.isFinite(gs) ? gs * KT_TO_MS : 0,
       gsKt: Number.isFinite(gs) ? gs : null,
+      vs: Number.isFinite(Number(ac.baro_rate)) ? Number(ac.baro_rate) : (Number.isFinite(Number(ac.geom_rate)) ? Number(ac.geom_rate) : 0),
       track,
       // When this position was actually measured (seen_pos = seconds ago at fetch time).
       t: performance.now() - (Number.isFinite(seen) ? clamp(seen, 0, 30) * 1000 : 0)
@@ -455,7 +472,9 @@
       const el = root.querySelector(".acv-dim");
       const sun = sunElevation(cam.lat, cam.lon, new Date());
       // Full brightness above 6°, darkest (75%) once the sun is 12° below the horizon.
-      if (el) el.style.opacity = String(clamp((6 - sun) / 18, 0, 1) * 0.75);
+      const night = clamp((6 - sun) / 18, 0, 1);
+      if (el) el.style.opacity = String(night * 0.75);
+      root.style.setProperty("--cp-night", night.toFixed(2));
     }
   }
 
@@ -526,11 +545,6 @@
     set("alt", f.onGround ? "GND" : (f.altFt != null ? `${Math.round(f.altFt).toLocaleString()} ft` : "—"));
     set("gs", f.gsKt != null ? `${Math.round(f.gsKt)} kt` : "—");
     set("hdg", f.track != null ? `${String(Math.round(norm360(f.track))).padStart(3, "0")}°` : "—");
-    // Fast-jet HUD numbers in the cockpit frame
-    const hud = (k, v) => { const el = root.querySelector(`.acv-cockpit [data-acv-hud="${k}"]`); if (el) el.textContent = v; };
-    hud("alt", f.onGround ? "GND" : (f.altFt != null ? String(Math.round(f.altFt / 10) * 10) : "—"));
-    hud("gs", f.gsKt != null ? String(Math.round(f.gsKt)) : "—");
-    hud("hdg", f.track != null ? String(Math.round(norm360(f.track))).padStart(3, "0") : "—");
   }
 
   // ---------- public API ----------
@@ -593,8 +607,8 @@
       bankDeg = 0;
     }
     lastTrackSample = { track: f.track, t: f.t };
-    setAttitude();
     fix = f;
+    pushLive();
     if (mapReady) showMsg("");
   }
 

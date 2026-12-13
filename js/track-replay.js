@@ -10,7 +10,7 @@
   const GAP_MS = 10 * 60 * 1000;      // a break this long = a separate visit
   const GAP_PLAY_MS = 3000;           // how long a gap takes during playback (in track time)
   const TARGET_PLAY_S = 30;           // default speed plays the whole track in about this long
-  const TILE_URL = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+  const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const BTN = "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:6px 12px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;";

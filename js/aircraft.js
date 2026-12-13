@@ -12,7 +12,7 @@
     const EARTH_RADIUS_MI = 3958.8;
     const DEFAULT_RADIUS_KM = 105;
 
-    const OSM_TILE_URL = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+    const OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
     const OSM_ATTRIBUTION = "&copy; OpenStreetMap contributors";
 
     const SNAPSHOT_KEY = "hosac_aircraft_snapshot_v1";

@@ -2218,7 +2218,7 @@
     }
     if (!gtMap) {
       gtMap = L.map(gtEl, { zoomControl: false, attributionControl: false, worldCopyJump: true, minZoom: 0, maxZoom: 6 }).setView([20, 0], 0);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 6, className: "livesky-gt-tiles" }).addTo(gtMap);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 6, className: "livesky-gt-tiles" }).addTo(gtMap);
       const st = document.createElement("style");
       st.textContent = ".livesky-gt-tiles{filter:invert(1) hue-rotate(180deg) brightness(.75) saturate(.6);}";
       gtEl.appendChild(st);

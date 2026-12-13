@@ -251,7 +251,7 @@
     const h = home();
     if (typeof L !== "undefined") {
       map = L.map(container.querySelector("#emg-map"), { zoomControl: true }).setView([h.lat, h.lon], 9);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap contributors" }).addTo(map);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap contributors" }).addTo(map);
       layer = L.layerGroup().addTo(map);
       L.circleMarker([h.lat, h.lon], { radius: 6, color: "#0f172a", weight: 2, fillColor: "#f97316", fillOpacity: 1 }).addTo(map).bindTooltip("You");
       setTimeout(() => map && map.invalidateSize(), 80);

@@ -318,7 +318,7 @@
     fitted = false;
     const h = home();
     map = L.map(el, { zoomControl: true, attributionControl: true, preferCanvas: false }).setView([h.lat, h.lon], 10);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap contributors" }).addTo(map);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap contributors" }).addTo(map);
     map.attributionControl.addAttribution(`Ships: <a href="https://openwaters.io/" target="_blank" rel="noopener">${esc(attribution)}</a>`);
     trailLayer = L.layerGroup().addTo(map);
     layer = L.layerGroup().addTo(map);

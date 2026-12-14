@@ -77,4 +77,19 @@ const quick = performance.now() - t;
 assert.ok(quick < 5600, `screen request still answers within its budget even with OpenSky's sign-in hanging (${Math.round(quick)} ms)`);
 assert.ok(tokenCalls <= 1, "a failed sign-in isn't retried straight away");
 console.log("aircraft patient mode: all passed");
+
+// airplanes.live as the second source: adsb.lol hangs, adsb.fi is resting, airplanes.live answers.
+let alHits = 0;
+globalThis.fetch = async (u, init = {}) => {
+  const url = String(u);
+  if (url.includes("adsb.lol")) { await sleep(10000, init.signal); }
+  if (url.includes("api.airplanes.live/v2/point/")) { alHits++; return new Response(JSON.stringify({ now: Date.now(), ac: [ac("ddd444")] })); }
+  return realFetch(u, init);
+};
+r = await get2("/lat/51.73/lon/-2.53/dist/63");
+j = await r.json();
+assert.equal(j.source, "airplanes.live", "airplanes.live answers when adsb.lol doesn't");
+assert.equal(j.ac[0].hex, "ddd444");
+assert.equal(alHits, 1);
+console.log("aircraft airplanes.live: all passed");
 process.exit(0);

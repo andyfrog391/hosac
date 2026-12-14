@@ -1,7 +1,7 @@
-// HOSAC aircraft worker — v1.8 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow,
-//   patient mode for the round-the-clock watch, OpenSky sign-in time limit)
-// Feeds, in order: adsb.lol, adsb.fi (both ADSBExchange-v2 format), airplanes.live (off until
-// registered) and, only when all of those fail, OpenSky Network as a last resort (see OPENSKY_* below).
+// HOSAC aircraft worker — v1.9 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow,
+//   patient mode for the round-the-clock watch, OpenSky sign-in time limit, airplanes.live back on, "feed-ok" logging)
+// Feeds, in order: adsb.lol, adsb.fi, airplanes.live (all ADSBExchange-v2 format) and, only when all of
+// those fail, OpenSky Network as a last resort (see OPENSKY_* below).
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
 //                                    ?patient=1: for hosac-watch, which runs in the background and can wait
@@ -40,9 +40,10 @@ const UPSTREAM_HEADERS = {
   "Accept": "application/json"
 };
 
-// airplanes.live refuses unregistered users with HTTP 403 and asks you to email
-// them about your project. Leave this off until they have approved you.
-const AIRPLANES_LIVE_ENABLED = false;
+// airplanes.live: free for non-commercial use, 1 request a second, no key needed at present
+// (it used to refuse requests without registration). Back on as a second source, Dec 2026; if it
+// refuses Cloudflare's servers (HTTP 403) it is rested like adsb.fi and the logs will show it.
+const AIRPLANES_LIVE_ENABLED = true;
 
 // ADSB One: another free community network with the same API. Off: like adsb.fi, it refuses
 // requests from Cloudflare's servers (HTTP 403), so it can't help a Worker.
@@ -72,6 +73,16 @@ function logFailure(kind, detail) {
   if (now - (lastLogged.get(key) || 0) < LOG_GAP_MS) return;
   lastLogged.set(key, now);
   console.warn(JSON.stringify({ hosac: kind, ...detail }));
+}
+// Which feeds are actually answering: one line per feed every 10 minutes (per Worker copy), so the
+// weekly check can see each source's share, not just its failures.
+const OK_LOG_GAP_MS = 10 * 60 * 1000;
+const lastOkLogged = new Map();
+function logOk(feed, n) {
+  const now = Date.now();
+  if (now - (lastOkLogged.get(feed) || 0) < OK_LOG_GAP_MS) return;
+  lastOkLogged.set(feed, now);
+  console.log(JSON.stringify({ hosac: "feed-ok", feed, aircraft: n }));
 }
 
 const UPSTREAM_TIMEOUT_MS = 3800;
@@ -324,6 +335,7 @@ function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS) {
 
         if (res.ok) {
           successes.push({ feed, res });
+          logOk(feed.name, res.ac.length);
           if (firstWinTime === null) {
             firstWinTime = Date.now();
             // If primary returned 0 aircraft, try launching next feed right away
@@ -465,7 +477,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.8",
+        version: "1.9",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         adsbOneEnabled: ADSB_ONE_ENABLED,
@@ -887,6 +899,7 @@ async function fetchOpenSkyCircle(lat, lon, distNm, env, timeoutMs = UPSTREAM_TI
       .map((sv) => openskyToReadsb(sv, nowSec))
       .filter((a) => a && distanceNm(lat, lon, a.lat, a.lon) <= distNm);
     openskyLastError = null;
+    logOk("opensky", ac.length);
     return { ok: true, now: nowSec * 1000, ac };
   } catch (err) {
     openskyLastError = err && err.name === "AbortError" ? "timeout" : String(err && err.message || err);

@@ -15,7 +15,8 @@
     const DEFAULT_RADIUS_KM = 105;
 
     const OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-    const OSM_ATTRIBUTION = "&copy; OpenStreetMap contributors";
+    // Map tiles, plus the aircraft data sources' licences (adsb.lol: ODbL; FlyItalyADSB: CC BY-SA 4.0).
+    const OSM_ATTRIBUTION = '&copy; OpenStreetMap contributors · Aircraft: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL), <a href="https://flyitalyadsb.com" target="_blank" rel="noopener">FlyItalyADSB</a> (CC BY-SA 4.0)';
 
     const SNAPSHOT_KEY = "hosac_aircraft_snapshot_v1";
     const SNAPSHOT_MAX_AGE_MS = 120 * 1000;

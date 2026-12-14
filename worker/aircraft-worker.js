@@ -1,7 +1,7 @@
-// HOSAC aircraft worker — v1.9 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow,
-//   patient mode for the round-the-clock watch, OpenSky sign-in time limit, airplanes.live back on, "feed-ok" logging)
-// Feeds, in order: adsb.lol, adsb.fi, airplanes.live (all ADSBExchange-v2 format) and, only when all of
-// those fail, OpenSky Network as a last resort (see OPENSKY_* below).
+// HOSAC aircraft worker — v1.10 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow,
+//   patient mode for the round-the-clock watch, OpenSky sign-in time limit, "feed-ok" logging, FlyItalyADSB as second source)
+// Feeds, in order: adsb.lol, FlyItalyADSB (key in the FLYITALY_KEY secret), adsb.fi (all readsb /
+// ADSBExchange-v2 format) and, only when all of those fail, OpenSky Network as a last resort.
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
 //                                    ?patient=1: for hosac-watch, which runs in the background and can wait
@@ -40,10 +40,24 @@ const UPSTREAM_HEADERS = {
   "Accept": "application/json"
 };
 
-// airplanes.live: free for non-commercial use, 1 request a second, no key needed at present
-// (it used to refuse requests without registration). Back on as a second source, Dec 2026; if it
-// refuses Cloudflare's servers (HTTP 403) it is rested like adsb.fi and the logs will show it.
-const AIRPLANES_LIVE_ENABLED = true;
+// airplanes.live: now needs an API key, which is a paid plan ("Missing or invalid API key"). Off.
+const AIRPLANES_LIVE_ENABLED = false;
+
+// FlyItalyADSB: free key (Cloudflare secret FLYITALY_KEY), 30 requests a minute, 300,000 a month,
+// radius up to 500 km, readsb format with squawks. Each answer says how much of the month is used
+// (X-FIA-Used-Month / X-FIA-Quota-Month); if use runs ahead of the month's pace it moves to the back
+// of the queue, and near the limit it's kept for the watch only. https://flyitalyadsb.com/data/api/
+const FLYITALY_URL = "https://api.flyitalyadsb.com/v2";
+const FLYITALY_MAX_KM = 500;
+let flyItalyUsage = { used: null, quota: null };
+function flyItalyState() {
+  const u = flyItalyUsage;
+  if (!u.quota || u.used == null) return "ok";
+  if (u.used >= u.quota * 0.97) return "nearly-used-up";
+  const d = new Date(), start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1), end = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  const pace = u.quota * Math.min(1, (Date.now() - start) / (end - start) + 0.03);
+  return u.used > pace ? "ahead-of-pace" : "ok";
+}
 
 // ADSB One: another free community network with the same API. Off: like adsb.fi, it refuses
 // requests from Cloudflare's servers (HTTP 403), so it can't help a Worker.
@@ -143,7 +157,7 @@ function setCooldown(feedName, ms = 25000) {
   feedCooldownUntil.set(feedName, Date.now() + ms);
 }
 
-async function fetchJsonWithTimeout(feedName, feedUrl, cfOptions = undefined, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+async function fetchJsonWithTimeout(feedName, feedUrl, cfOptions = undefined, timeoutMs = UPSTREAM_TIMEOUT_MS, extraHeaders = null) {
   if (isInCooldown(feedName)) {
     const blocked = feedBlockedReason.get(feedName);
     return { ok: false, status: 429, error: blocked ? `blocked (${blocked}), retrying later` : "HTTP 429 (cooldown active)" };
@@ -153,13 +167,17 @@ async function fetchJsonWithTimeout(feedName, feedUrl, cfOptions = undefined, ti
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const init = {
-      headers: UPSTREAM_HEADERS,
+      headers: extraHeaders ? { ...UPSTREAM_HEADERS, ...extraHeaders } : UPSTREAM_HEADERS,
       signal: controller.signal
     };
     if (cfOptions) init.cf = cfOptions;
 
     const res = await fetch(feedUrl, init);
     const text = await res.text();
+    if (feedName === "flyitaly") {
+      const used = Number(res.headers.get("X-FIA-Used-Month")), quota = Number(res.headers.get("X-FIA-Quota-Month"));
+      if (Number.isFinite(used) && Number.isFinite(quota) && quota > 0) flyItalyUsage = { used, quota };
+    }
 
     if (res.status === 429) {
       const retryAfter = Number(res.headers.get("Retry-After"));
@@ -169,8 +187,8 @@ async function fetchJsonWithTimeout(feedName, feedUrl, cfOptions = undefined, ti
       setCooldown(feedName, ms);
     }
 
-    if (res.status === 403) {
-      feedBlockedReason.set(feedName, "HTTP 403");
+    if (res.status === 403 || res.status === 401) {
+      feedBlockedReason.set(feedName, `HTTP ${res.status}`);
       setCooldown(feedName, BLOCKED_COOLDOWN_BY_FEED[feedName] || BLOCKED_COOLDOWN_MS);
     } else if (res.ok) {
       feedBlockedReason.delete(feedName);
@@ -282,7 +300,7 @@ function mergeAircraftLists(primaryList, secondaryList) {
 // Hedged priority race: starts next feed on failure or HEDGE_DELAY_MS,
 // resolves as soon as a good response arrives, and briefly collects any
 // peer feed that finishes within MERGE_GRACE_MS to enrich coverage.
-function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS, hedgeMs = HEDGE_DELAY_MS) {
   return new Promise((resolve) => {
     const errors = [];
     const successes = [];
@@ -327,9 +345,9 @@ function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS) {
       if (resolved || i >= feeds.length || launched.has(i)) return;
       launched.add(i);
       const feed = feeds[i];
-      const hedge = setTimeout(() => launch(i + 1), HEDGE_DELAY_MS);
+      const hedge = setTimeout(() => launch(i + 1), hedgeMs);
 
-      fetchJsonWithTimeout(feed.name, feed.url, cfOptions, timeoutMs).then((res) => {
+      fetchJsonWithTimeout(feed.name, feed.url, cfOptions, timeoutMs, feed.headers || null).then((res) => {
         clearTimeout(hedge);
         settledCount++;
 
@@ -477,7 +495,8 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.9",
+        version: "1.10",
+        flyItaly: { key: Boolean(env && env.FLYITALY_KEY), usedThisMonth: flyItalyUsage.used, quota: flyItalyUsage.quota, state: flyItalyState() },
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         adsbOneEnabled: ADSB_ONE_ENABLED,
@@ -586,6 +605,14 @@ async function handleRequest(request, env, ctx) {
       if (AIRPLANES_LIVE_ENABLED) {
         feeds.push({ name: "airplanes.live", url: `https://api.airplanes.live/v2/point/${latStr}/${lonStr}/${dist}` });
       }
+      // FlyItalyADSB: second in line (the watch asks it alongside adsb.lol); behind the others if this
+      // month's use is ahead of pace; left out for the screen when the month's allowance is nearly gone.
+      if (env && env.FLYITALY_KEY) {
+        const fia = { name: "flyitaly", url: `${FLYITALY_URL}/lat/${latStr}/lon/${lonStr}/dist/${Math.min(FLYITALY_MAX_KM, Math.round(dist * 1.852))}`, headers: { "X-Api-Key": env.FLYITALY_KEY } };
+        const st = flyItalyState();
+        if (patient || st === "ok") feeds.splice(1, 0, fia);
+        else if (st === "ahead-of-pace") feeds.push(fia);
+      }
 
       const mem = memoryCache.get(memKey);
       if (mem && Date.now() - mem.savedAt < CIRCLE_FRESH_MS) {
@@ -628,7 +655,8 @@ async function handleRequest(request, env, ctx) {
         return openskyPromise;
       };
       const openskyHedge = setTimeout(startOpenSky, OPENSKY_HEDGE_MS);
-      let raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs);
+      // The watch asks its first two feeds at once, so whichever of adsb.lol and FlyItalyADSB answers first is used.
+      let raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs, patient ? 0 : HEDGE_DELAY_MS);
       clearTimeout(openskyHedge);
       const errors = raced.errors;
 

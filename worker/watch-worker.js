@@ -1,4 +1,4 @@
-// Horizon round-the-clock watch (Worker "hosac-watch") v0.9
+// Horizon round-the-clock watch (Worker "hosac-watch") v0.10
 // Runs every 2 minutes on a Cloudflare schedule, whatever the tablet is doing:
 //   - aircraft emergencies (7700/7600/7500/7400) and emergency-service aircraft (air ambulance,
 //     police, SAR by callsign or UK squawk) inside the same aircraft range as the screen
@@ -25,7 +25,7 @@
 // POST /run        →  run a check now
 // GET  /health     →  last run and what it saw (no passphrase needed; no locations in it)
 
-const VERSION = "0.9";
+const VERSION = "0.10";
 const ORIGIN = "https://andyfrog391.github.io";
 const DEFAULT_HOME = { lat: 51.7344, lon: -2.5307 };
 const AIR_MAX_NM = 200;
@@ -98,6 +98,16 @@ function ukMinutes(d = new Date()) {
 }
 function isQuiet(d = new Date()) { const m = ukMinutes(d); return m >= 21 * 60 + 30 || m < 7 * 60; }
 const ukDate = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(d);
+
+// Aircraft: ask in patient mode (the feeds get longer to answer) and try once more if it still fails,
+// so a slow minute on the free feeds doesn't leave the watch blind to an emergency.
+async function getAircraft(env, path) {
+  try { return await getJson(env.AIRCRAFT, `${path}?patient=1`); }
+  catch (_) {
+    await new Promise((r) => setTimeout(r, 2000));
+    return getJson(env.AIRCRAFT, `${path}?patient=1`);
+  }
+}
 
 async function getJson(binding, path) {
   const res = await binding.fetch(new Request(`https://internal${path}`, { headers: { Origin: ORIGIN } }));
@@ -201,7 +211,7 @@ async function watch(env) {
   await Promise.all(["unplanned", "planned"].map((type) =>
     refreshRoads(env, type).catch((e) => { errors.push(`roads-refresh ${type}: ${String(e.message || e).slice(0, 120)}`); })));
   const [air, sea, roads, bridges, metoffice] = await Promise.all([
-    safe(getJson(env.AIRCRAFT, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${Math.min(AIR_MAX_NM, Math.ceil(airKm / 1.852))}`), "aircraft"),
+    safe(getAircraft(env, `/lat/${home.lat.toFixed(4)}/lon/${home.lon.toFixed(4)}/dist/${Math.min(AIR_MAX_NM, Math.ceil(airKm / 1.852))}`), "aircraft"),
     safe(getJson(env.SHIPS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${SHIP_RADIUS_KM}`), "ships"),
     safe(getJson(env.ROADS, `/?lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}&r=${ROAD_RADIUS_KM}`), "roads"),
     safe(getJson(env.ROADS, `/bridges`), "bridges"),

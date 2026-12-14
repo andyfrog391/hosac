@@ -53,4 +53,28 @@ assert.equal(hits.os, 1, "OpenSky not used when adsb.lol answers quickly");
 const bad = await w.fetch(new Request("https://a/lat/51.73/lon/-2.53/dist/25", { headers: { Origin: "https://example.com" } }), {}, {});
 assert.equal(bad.status, 403);
 console.log("aircraft: all passed");
+
+// Patient mode (the watch): a feed that takes 5 s still counts; the screen's normal request doesn't wait for it.
+mode = "lolLate";
+const realFetch = globalThis.fetch;
+let tokenCalls = 0;
+globalThis.fetch = async (u, init = {}) => {
+  const url = String(u);
+  if (url.includes("adsb.lol")) { hits.lol++; await sleep(5000, init.signal); return new Response(JSON.stringify({ now: Date.now(), ac: [ac("ccc333")] })); }
+  if (url.includes("auth.opensky")) { tokenCalls++; await sleep(60000, init.signal); } // sign-in hangs
+  return realFetch(u, init);
+};
+const env2 = { OPENSKY_CLIENT_ID: "id", OPENSKY_CLIENT_SECRET: "secret" };
+const get2 = (path) => w.fetch(new Request(`https://a${path}`, { headers: { Origin: ORIGIN } }), env2, { waitUntil() {} });
+t = performance.now();
+r = await get2("/lat/51.73/lon/-2.53/dist/61?patient=1");
+j = await r.json();
+assert.equal(j.source, "adsb.lol", "patient request waits for the slow feed");
+assert.ok(performance.now() - t < 14500, "within the patient budget");
+t = performance.now();
+r = await get2("/lat/51.73/lon/-2.53/dist/62");
+const quick = performance.now() - t;
+assert.ok(quick < 5600, `screen request still answers within its budget even with OpenSky's sign-in hanging (${Math.round(quick)} ms)`);
+assert.ok(tokenCalls <= 1, "a failed sign-in isn't retried straight away");
+console.log("aircraft patient mode: all passed");
 process.exit(0);

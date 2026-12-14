@@ -1,8 +1,11 @@
-// HOSAC aircraft worker — v1.7 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow)
+// HOSAC aircraft worker — v1.8 (origin-locked to HOSAC, near-live cache, time budget, failure logging, OpenSky started early when feeds are slow,
+//   patient mode for the round-the-clock watch, OpenSky sign-in time limit)
 // Feeds, in order: adsb.lol, adsb.fi (both ADSBExchange-v2 format), airplanes.live (off until
 // registered) and, only when all of those fail, OpenSky Network as a last resort (see OPENSKY_* below).
 // Routes:
 //   /lat/{lat}/lon/{lon}/dist/{nm}   aircraft within a circle (max 250 nm)
+//                                    ?patient=1: for hosac-watch, which runs in the background and can wait
+//                                    longer for a slow feed (9 s instead of 3.8 s; 14 s in all)
 //   /?lat=&lon=&dist=  or /aircraft?lat=&lon=&dist=   same, query-string form
 //   /hex/{hex}                       one aircraft by ICAO hex (any distance)
 //   /mil[?s=&n=&w=&e=]               all military aircraft, optionally cut to a lat/lon box
@@ -94,6 +97,13 @@ const OPENSKY_MIN_TIME_MS = 1200;
 // If the community feeds haven't produced anything after this long, start OpenSky alongside them
 // instead of waiting for their full timeout (which left OpenSky too little time and it timed out).
 const OPENSKY_HEDGE_MS = 2000;
+// The watch (?patient=1) isn't in a hurry: give slow feeds longer before giving up.
+const PATIENT_TIMEOUT_MS = 9000;
+const PATIENT_BUDGET_MS = 14000;
+// OpenSky's sign-in: answer within this, or carry on without it (and don't try again for a while).
+const OPENSKY_AUTH_TIMEOUT_MS = 2500;
+const OPENSKY_AUTH_RETRY_MS = 15 * 60 * 1000;
+let openskyAuthCooldownUntil = 0;
 
 function jsonResponse(obj, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(obj), {
@@ -455,7 +465,7 @@ async function handleRequest(request, env, ctx) {
     if (url.pathname === "/health") {
       return jsonResponse({
         ok: true,
-        version: "1.7",
+        version: "1.8",
         cachedKeys: memoryCache.size,
         airplanesLiveEnabled: AIRPLANES_LIVE_ENABLED,
         adsbOneEnabled: ADSB_ONE_ENABLED,
@@ -546,11 +556,13 @@ async function handleRequest(request, env, ctx) {
       }
 
       const startedAt = Date.now();
+      const patient = url.searchParams.get("patient") === "1";
+      const budget = patient ? PATIENT_BUDGET_MS : RESPONSE_BUDGET_MS;
       const dist = Math.min(250, Math.max(1, Math.round(rawDist)));
       const latStr = lat.toFixed(2);
       const lonStr = lon.toFixed(2);
       const memKey = `${latStr}/${lonStr}/${dist}`;
-      const timeoutMs = Math.min(RESPONSE_BUDGET_MS - 800, dist >= LARGE_RADIUS_NM ? UPSTREAM_TIMEOUT_LARGE_MS : UPSTREAM_TIMEOUT_MS);
+      const timeoutMs = patient ? PATIENT_TIMEOUT_MS : Math.min(RESPONSE_BUDGET_MS - 800, dist >= LARGE_RADIUS_NM ? UPSTREAM_TIMEOUT_LARGE_MS : UPSTREAM_TIMEOUT_MS);
 
       const feeds = [
         { name: "adsb.lol", url: `https://api.adsb.lol/v2/point/${latStr}/${lonStr}/${dist}` },
@@ -598,7 +610,7 @@ async function handleRequest(request, env, ctx) {
       let openskyPromise = null;
       const startOpenSky = () => {
         if (openskyPromise || !OPENSKY_ENABLED) return openskyPromise;
-        const left = RESPONSE_BUDGET_MS - (Date.now() - startedAt);
+        const left = budget - (Date.now() - startedAt);
         if (left < OPENSKY_MIN_TIME_MS) return null;
         openskyPromise = fetchOpenSkyCircle(lat, lon, dist, env, left - 200);
         return openskyPromise;
@@ -611,7 +623,9 @@ async function handleRequest(request, env, ctx) {
       if (!raced.res) {
         const pending = startOpenSky();
         if (pending) {
-          const os = await pending;
+          // Never wait past the time budget: then the last known positions are served instead.
+          const left = Math.max(0, budget - (Date.now() - startedAt));
+          const os = await Promise.race([pending, new Promise((res) => setTimeout(() => res({ ok: false, error: "too slow" }), left))]);
           if (os.ok) {
             raced = { feedNames: ["opensky"], res: { now: os.now, ac: os.ac }, errors };
           } else {
@@ -781,9 +795,13 @@ async function openskyAuthHeader(env) {
   if (openskyToken && openskyToken.until - Date.now() > 60 * 1000) {
     return { Authorization: `Bearer ${openskyToken.token}` };
   }
+  if (Date.now() < openskyAuthCooldownUntil) return {}; // sign-in failing lately: go without it
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), OPENSKY_AUTH_TIMEOUT_MS);
   try {
     const res = await fetch(OPENSKY_TOKEN_URL, {
       method: "POST",
+      signal: ctl.signal,
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "client_credentials",
@@ -796,8 +814,11 @@ async function openskyAuthHeader(env) {
     openskyToken = { token: j.access_token, until: Date.now() + (Number(j.expires_in) || 1800) * 1000 };
     return { Authorization: `Bearer ${openskyToken.token}` };
   } catch (err) {
-    logFailure("opensky-auth", { feed: "opensky", error: String(err && err.message || err) });
+    openskyAuthCooldownUntil = Date.now() + OPENSKY_AUTH_RETRY_MS;
+    logFailure("opensky-auth", { feed: "opensky", error: err && err.name === "AbortError" ? "sign-in timed out" : String(err && err.message || err) });
     return {}; // fall back to anonymous
+  } finally {
+    clearTimeout(timer);
   }
 }
 

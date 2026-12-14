@@ -106,4 +106,17 @@ r = await get3("/lat/51.73/lon/-2.53/dist/66?patient=1"); j = await r.json();
 assert.equal(fiaHits, before + 1, "the watch still uses it");
 assert.equal(j.source, "flyitaly");
 console.log("aircraft FlyItalyADSB: all passed");
+
+// The watch combines both: FlyItalyADSB answers at once, adsb.lol 2 s later; both lists are merged.
+fiaUsed = 1000;
+globalThis.fetch = async (u, init = {}) => {
+  const url = String(u);
+  if (url.includes("adsb.lol")) { await sleep(2000, init.signal); return new Response(JSON.stringify({ now: Date.now(), ac: [ac("aaa111"), ac("eee555")] })); }
+  if (url.startsWith("https://api.flyitalyadsb.com/v2/lat/")) return new Response(JSON.stringify({ now: Date.now(), ac: [ac("aaa111"), ac("fff666")] }), { headers: { "X-FIA-Used-Month": "1000", "X-FIA-Quota-Month": "300000" } });
+  return realFetch(u, init);
+};
+r = await get3("/lat/51.73/lon/-2.53/dist/67?patient=1"); j = await r.json();
+assert.deepEqual(j.ac.map((a) => a.hex).sort(), ["aaa111", "eee555", "fff666"], "the watch gets both networks' aircraft");
+assert.match(j.source, /flyitaly/); assert.match(j.source, /adsb\.lol/);
+console.log("aircraft watch merge: all passed");
 process.exit(0);

@@ -125,6 +125,7 @@ const OPENSKY_HEDGE_MS = 2000;
 // The watch (?patient=1) isn't in a hurry: give slow feeds longer before giving up.
 const PATIENT_TIMEOUT_MS = 9000;
 const PATIENT_BUDGET_MS = 14000;
+const PATIENT_MERGE_MS = 4000;  // the watch: after the first feed answers, wait this long for the others
 // OpenSky's sign-in: answer within this, or carry on without it (and don't try again for a while).
 const OPENSKY_AUTH_TIMEOUT_MS = 2500;
 const OPENSKY_AUTH_RETRY_MS = 15 * 60 * 1000;
@@ -300,7 +301,7 @@ function mergeAircraftLists(primaryList, secondaryList) {
 // Hedged priority race: starts next feed on failure or HEDGE_DELAY_MS,
 // resolves as soon as a good response arrives, and briefly collects any
 // peer feed that finishes within MERGE_GRACE_MS to enrich coverage.
-function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS, hedgeMs = HEDGE_DELAY_MS) {
+function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS, hedgeMs = HEDGE_DELAY_MS, graceMs = MERGE_GRACE_MS) {
   return new Promise((resolve) => {
     const errors = [];
     const successes = [];
@@ -360,7 +361,7 @@ function raceAndEnrichFeeds(feeds, cfOptions, timeoutMs = UPSTREAM_TIMEOUT_MS, h
             if (res.ac.length === 0 && i + 1 < feeds.length) {
               launch(i + 1);
             }
-            graceTimer = setTimeout(finish, MERGE_GRACE_MS);
+            graceTimer = setTimeout(finish, graceMs);
           }
           if (settledCount >= feeds.length) {
             finish();
@@ -655,8 +656,10 @@ async function handleRequest(request, env, ctx) {
         return openskyPromise;
       };
       const openskyHedge = setTimeout(startOpenSky, OPENSKY_HEDGE_MS);
-      // The watch asks its first two feeds at once, so whichever of adsb.lol and FlyItalyADSB answers first is used.
-      let raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs, patient ? 0 : HEDGE_DELAY_MS);
+      // The watch asks its first two feeds at once and, after the first answer, waits up to
+      // PATIENT_MERGE_MS for the other, then combines both lists (each network sees aircraft the other
+      // misses: FlyItalyADSB answers quickest but has had about a fifth fewer aircraft round here).
+      let raced = await raceAndEnrichFeeds(feeds, { cacheTtl: 2, cacheEverything: true }, timeoutMs, patient ? 0 : HEDGE_DELAY_MS, patient ? PATIENT_MERGE_MS : MERGE_GRACE_MS);
       clearTimeout(openskyHedge);
       const errors = raced.errors;
 

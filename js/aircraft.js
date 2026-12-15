@@ -1060,21 +1060,95 @@
         };
     }
 
+    // Air ambulance, police and coastguard flights go where they're sent: their callsigns are reused
+    // for every job, so a route database only holds some earlier flight (e.g. an air ambulance shown
+    // as Kidlington → Bristol airport while it sat at a hospital). No route is looked up for them.
+    function isUnscheduledFlight(ac) {
+        return Boolean(getEmergencyService(ac));
+    }
+
+    // Does a route fit where the aircraft actually is? Off the line between the two airports by more
+    // than a modest detour, or on the ground away from both airports, means the database route is for
+    // some other flight with the same callsign.
+    function routeFitsPosition(route, ac) {
+        if (!route || !route.from || !route.to || !ac) return true;
+        const a = { lat: route.from.lat, lon: route.from.lon }, b = { lat: route.to.lat, lon: route.to.lon };
+        const here = { lat: Number(ac.lat), lon: Number(ac.lon) };
+        if (![a.lat, a.lon, b.lat, b.lon, here.lat, here.lon].every(Number.isFinite)) return true; // can't tell
+        const direct = greatCircleNm(a, b);
+        const flown = greatCircleNm(a, here), togo = greatCircleNm(here, b);
+        if (flown + togo > direct * 1.25 + 25) return false;
+        if (ac.alt_baro === "ground" && Math.min(flown, togo) > 4) return false;
+        return true;
+    }
+
+    // adsb.lol's route lookup takes the aircraft's position as well as its callsign and says whether
+    // the route is plausible for an aircraft there. Its reply is checked field by field, so a change
+    // in format just falls back to adsbdb.
+    let routesetBlocked = false; // the browser refused it (e.g. cross-site rules): don't keep trying
+    async function fetchRoutesetRoute(cs, ac) {
+        if (routesetBlocked) return undefined;
+        const lat = Number(ac && ac.lat), lng = Number(ac && ac.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return undefined;
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+        try {
+            const res = await fetch("https://api.adsb.lol/api/0/routeset", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ planes: [{ callsign: cs, lat, lng }] }),
+                signal: ctrl ? ctrl.signal : undefined
+            });
+            if (!res.ok) return undefined;
+            let data = await res.json();
+            if (typeof data === "string") { try { data = JSON.parse(data); } catch (_) { return undefined; } }
+            const item = Array.isArray(data) ? data.find((r) => r && String(r.callsign || "").toUpperCase() === cs) || data[0] : null;
+            if (!item) return undefined;
+            if (item.plausible === false || item.plausible === 0 || item.plausible === "0") return null; // known route, wrong for here
+            const aps = Array.isArray(item._airports) ? item._airports.filter(Boolean) : [];
+            if (aps.length < 2) return undefined;
+            const ap = (x) => ({
+                code: String(x.iata || x.icao || "").trim().toUpperCase(),
+                icao: String(x.icao || "").trim().toUpperCase(),
+                name: String(x.location || x.name || "").trim(),
+                lat: Number(x.lat),
+                lon: Number(x.lon)
+            });
+            const from = ap(aps[0]), to = ap(aps[aps.length - 1]);
+            if (!from.code || !to.code) return undefined;
+            return { callsign: cs, airline: "", from, to, plausible: item.plausible === true || item.plausible === 1 };
+        } catch (err) {
+            if (err && err.name === "TypeError" && navigator.onLine !== false) routesetBlocked = true;
+            return undefined; // blocked or offline: use adsbdb instead
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
     async function acxFetchRoute(ac) {
         const cs = normalizeRouteLookupCallsign(ac && ac.flight);
         if (!cs) return null;
+        if (isUnscheduledFlight(ac)) return null;
         if (routeCache.has(cs)) return routeCache.get(cs);
         if (routePending.has(cs)) return routePending.get(cs);
 
         const req = (async () => {
+            const viaRouteset = await fetchRoutesetRoute(cs, ac);
+            if (viaRouteset === null) { routeCache.set(cs, null); return null; }
+            if (viaRouteset && routeFitsPosition(viaRouteset, ac)) {
+                routeCache.set(cs, viaRouteset);
+                return viaRouteset;
+            }
             try {
                 const res = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(cs)}`);
                 if (res.ok) {
                     const data = await res.json();
                     const parsed = parseAdsbdbRouteResponse(data, cs);
                     if (parsed) {
-                        routeCache.set(cs, parsed);
-                        return parsed;
+                        // adsbdb's airline name is nicer; keep it if routeset had the airports.
+                        const fits = routeFitsPosition(parsed, ac);
+                        routeCache.set(cs, fits ? parsed : null);
+                        return fits ? parsed : null;
                     }
                 }
             } catch (_) {}
@@ -2666,7 +2740,9 @@
             if (fromCodeEl) fromCodeEl.textContent = "---";
             if (fromNameEl) fromNameEl.textContent = "Origin";
             if (toCodeEl) toCodeEl.textContent = "---";
-            if (toNameEl) toNameEl.textContent = normalizeRouteLookupCallsign(callsign) ? "Route unavailable" : "No route";
+            const svc = getEmergencyService(ac);
+            if (fromNameEl && svc) fromNameEl.textContent = svc === "AIR AMB" ? "Air ambulance" : svc === "POLICE" ? "Police" : "Search & rescue";
+            if (toNameEl) toNameEl.textContent = svc ? "On task · no fixed route" : normalizeRouteLookupCallsign(callsign) ? "Route unavailable" : "No route";
         }
 
         const altEl = document.getElementById("avio-stat-alt");

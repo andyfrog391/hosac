@@ -11,10 +11,8 @@
  *    estimated from how fast the track is changing, so the view moves smoothly and leans in turns.
  *  - The imagery is daytime photography; after sunset the view is dimmed to suit the time of day.
  *
- * Cockpit: Forward / Left / Right are framed by the inside of the aircraft, matched to its type
- * (aircraft-cockpit.js). The "Cockpit" button turns the frame off and on (remembered).
- * Its screens, needles and HUD follow the aircraft (speed, height, heading, climb, bank); after
- * dark the cockpit dims but the screens stay lit.
+ * Aircraft: the plain view (the cockpit frames were taken off at Andrew's request, Dec 2026; the
+ * drawings are still in aircraft-cockpit.js, unused for aircraft).
  * In turns, the side views tip down or up with the bank, as they would from a real side window.
  *
  * Ships (ships.js "Bridge view"): pass an object with _vessel: { cat, len, nav, ... } and the view
@@ -260,7 +258,7 @@
       <div class="acv-msg">${vesselMode ? "Loading the view from the bridge…" : "Loading view from the aircraft…"}</div>
       <div class="acv-views" role="group" aria-label="View direction">
         ${Object.entries(VIEWS).map(([k, v]) => `<button type="button" data-acv-view="${k}">${esc(v.label)}</button>`).join("")}
-        <button type="button" class="acv-cp" data-acv-cockpit aria-pressed="true" title="${vesselMode ? "Show the bridge" : "Show the inside of the aircraft"}">${vesselMode ? "Bridge" : "Cockpit"}</button>
+        ${vesselMode ? `<button type="button" class="acv-cp" data-acv-cockpit aria-pressed="true" title="Show the bridge">Bridge</button>` : ""}
       </div>
       <div class="acv-lost">SIGNAL LOST — position estimated</div>
       <div class="acv-edge"><span class="arr"></span><span class="txt">You</span></div>
@@ -329,6 +327,7 @@
   }
 
   function setCockpitType(ac) {
+    if (!vesselMode) { cockpit = null; return; } // aircraft: no cockpit frame
     const next = window.HOSAC_Cockpit ? window.HOSAC_Cockpit.classify(ac) : null;
     if (!next) return;
     if (cockpit && cockpit.kind === next.kind && cockpit.sub === next.sub && cockpit.label === next.label) return;

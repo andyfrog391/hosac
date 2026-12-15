@@ -1,5 +1,8 @@
 /* Horizon — cockpit frames for the "view from the aircraft" (Forward / Left / Right).  v2
  *
+ * NOTE (Dec 2026): only the ships' bridge frames are in use. Andrew asked for the aircraft cockpit
+ * frames to be taken off; aircraft-view.js no longer asks for them, but the drawings are kept here.
+ *
  * The satellite view is the world; this draws the inside of the aircraft over it, with the glass
  * left clear so the world shows through. Picked from the aircraft's type:
  *   airbus · boeing · regional jet · bizjet · military transport · twin turboprop ·

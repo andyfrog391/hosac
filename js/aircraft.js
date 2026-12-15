@@ -1866,6 +1866,29 @@
                 color: #475569;
                 margin-left: 3px;
             }
+            .avio-atc {
+                display: flex;
+                align-items: baseline;
+                gap: 8px;
+                margin: 8px 0 2px;
+                font-size: 0.72rem;
+                font-weight: 700;
+                color: #334155;
+                font-variant-numeric: tabular-nums;
+                white-space: nowrap;
+                overflow: hidden;
+            }
+            .avio-atc-lbl {
+                flex: none;
+                padding: 1px 6px;
+                border-radius: 4px;
+                background: #0f172a;
+                color: #facc15;
+                font-size: 0.62rem;
+                letter-spacing: 0.08em;
+            }
+            #avio-atc-text { overflow: hidden; text-overflow: ellipsis; }
+            #avio-atc-listen { flex: none; margin-left: auto; color: #1d4ed8; text-decoration: none; }
             .avio-footer-meta {
                 margin-top: 10px;
                 display: flex;
@@ -2268,6 +2291,11 @@
                                     <div id="avio-stat-spd" class="avio-metric-val">—</div>
                                 </div>
                             </div>
+                            <div id="avio-atc" class="avio-atc" style="display:none">
+                                <span class="avio-atc-lbl">ATC</span>
+                                <span id="avio-atc-text">&mdash;</span>
+                                <a id="avio-atc-listen" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Listen ↗</a>
+                            </div>
                             <div class="avio-footer-meta">
                                 <span id="avio-caption">LIVE TELEMETRY</span>
                                 <a id="avioframe-photo-link" href="#" target="_blank" rel="noopener noreferrer">Photos ↗</a>
@@ -2516,6 +2544,94 @@
         if (avioLayerGroup) avioLayerGroup.clearLayers();
     }
 
+    /* ------------------------------------------------------------------
+       ATC strip: which air traffic unit the aircraft is most likely talking to, and its published
+       frequency (OurAirports data, data/atc-frequencies.json, UK and Ireland). It's a best guess from
+       position and height, not the aircraft's actual frequency. UK airband audio can't legally be
+       streamed, so "Listen" only appears for a destination or origin outside the UK, and opens
+       LiveATC's own site (its streams may not be played inside other apps).
+       ------------------------------------------------------------------ */
+    let atcData = null, atcLoading = null, atcLastAt = 0, atcLastKey = "";
+    function loadAtcData() {
+        if (atcData || atcLoading) return;
+        const v = window.HOSAC_VERSION ? `?v=${encodeURIComponent(window.HOSAC_VERSION)}` : "";
+        atcLoading = fetch(`data/atc-frequencies.json${v}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => { atcData = j && Array.isArray(j.airports) ? j.airports : []; })
+            .catch(() => { atcData = []; })
+            .finally(() => { atcLoading = null; });
+    }
+    function atcShortName(name) {
+        return String(name || "")
+            .replace(/\b(International|Airport|Aerodrome|Airfield|Heliport|Regional)\b/gi, "")
+            .replace(/^London\s+(?=\S)/i, (m, o, str) => (/^London\s+(Heathrow|Gatwick|Stansted|Luton|City|Southend|Oxford|Biggin)/i.test(str) ? "" : m))
+            .replace(/\s{2,}/g, " ").trim();
+    }
+    function atcPick(ap, kinds) {
+        for (const k of kinds) if (ap[4][k] && ap[4][k].length) return { kind: k, freq: ap[4][k][0] };
+        return null;
+    }
+    const ATC_WORD = { TWR: "Tower", GND: "Ground", APP: "Approach", INFO: "Radio", ATIS: "ATIS" };
+    function atcGuess(ac, lat, lon) {
+        if (!atcData || !atcData.length) return null;
+        const onGround = ac.alt_baro === "ground";
+        const alt = onGround ? 0 : Number(ac.alt_baro);
+        const near = atcData
+            .map((a) => ({ a, nm: haversineMiles(lat, lon, a[2], a[3]) / MILES_PER_NM }))
+            .sort((x, y) => x.nm - y.nm);
+        const say = (n, p) => ({ text: `${atcShortName(n.a[1])} ${ATC_WORD[p.kind]} ${p.freq}`, icao: n.a[0] });
+        if (onGround) {
+            const n = near[0];
+            const p = n && n.nm <= 3 && atcPick(n.a, ["GND", "TWR", "INFO"]);
+            return p ? say(n, p) : null;
+        }
+        if (!Number.isFinite(alt)) return null;
+        if (alt < 3000) {
+            const n = near.find((x) => x.nm <= 8 && atcPick(x.a, ["TWR", "INFO"]));
+            if (n) return say(n, atcPick(n.a, ["TWR", "INFO"]));
+        }
+        if (alt < 10000) {
+            const dest = avioActiveRoute && avioActiveRoute.to && avioActiveRoute.to.icao;
+            const d = dest && near.find((x) => x.a[0] === dest && x.nm <= 40 && atcPick(x.a, ["APP"]));
+            const n = d || near.find((x) => x.nm <= 30 && atcPick(x.a, ["APP"]));
+            if (n) return say(n, atcPick(n.a, ["APP"]));
+        }
+        // En route: the area control centre (sector frequencies change too often to list).
+        if (lon < -15 || (lat > 61 && lon < -10)) return { text: "Shanwick Oceanic · HF / datalink" };
+        const nearest = near[0];
+        if (nearest && /^EI/.test(nearest.a[0]) && !/^EG/.test(nearest.a[0])) return { text: "Shannon Control · sector frequency varies" };
+        return { text: `${lat > 55 ? "Scottish" : "London"} Control · sector frequency varies` };
+    }
+    function updateAvioAtc(lat, lon) {
+        const wrap = document.getElementById("avio-atc");
+        if (!wrap) return;
+        const now = Date.now();
+        if (now - atcLastAt < 5000) return;
+        atcLastAt = now;
+        loadAtcData();
+        const meta = avioCurrentMeta();
+        const ac = meta && meta.ac;
+        const g = ac ? atcGuess(ac, lat, lon) : null;
+        const route = avioActiveRoute;
+        const abroad = [route && route.to && route.to.icao, route && route.from && route.from.icao]
+            .find((c) => /^[A-Z]{4}$/.test(c || "") && !/^EG/.test(c));
+        const key = `${g ? g.text : ""}|${abroad || ""}`;
+        if (key === atcLastKey) return;
+        atcLastKey = key;
+        const textEl = document.getElementById("avio-atc-text");
+        const listenEl = document.getElementById("avio-atc-listen");
+        if (textEl) textEl.textContent = g ? g.text : "";
+        if (listenEl) {
+            listenEl.style.display = abroad ? "" : "none";
+            if (abroad) {
+                listenEl.href = `https://www.liveatc.net/search/?icao=${encodeURIComponent(abroad)}`;
+                listenEl.textContent = `Listen ${abroad} ↗`;
+                listenEl.title = `Search LiveATC for ${abroad} (opens LiveATC's site)`;
+            }
+        }
+        wrap.style.display = g || abroad ? "flex" : "none";
+    }
+
     function updateAvioProgress(lat, lon) {
         const wrap = document.getElementById("avio-progress");
         if (!wrap) return;
@@ -2582,6 +2698,7 @@
         }
 
         updateAvioProgress(lat, lon);
+        updateAvioAtc(lat, lon);
 
         // No route known: keep the aircraft on screen by gently panning when it nears the edge.
         if (!avioDestPt && avioFitMode > 0) {
@@ -3133,6 +3250,7 @@
         resetAvioState();
         avioActiveId = null;
         avioActiveRoute = null;
+        atcLastAt = 0; atcLastKey = "";
         avioPhotoFor = null;
         if (closestViewerActive) {
             closestViewerActive = false;

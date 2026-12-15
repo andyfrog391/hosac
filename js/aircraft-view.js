@@ -422,6 +422,10 @@
       interactive: false,
       attributionControl: { compact: true },
       maxPitch: 179,
+      // The camera height is set every frame from the aircraft's own altitude. Without this, MapLibre
+      // re-sets it from the ground height at the point the view looks at (tens of km ahead) every time
+      // a terrain tile loads, which shifts the camera: that was the "wobble" while the view filled in.
+      centerClampedToGround: false,
       minZoom: 0,
       maxZoom: 19,
       // Sharper than standard, a little below full screen resolution to keep the tablet smooth.
@@ -438,7 +442,7 @@
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#1e293b" } },
-          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 0, "raster-contrast": 0.08, "raster-saturation": 0.12 } }
+          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 200, "raster-contrast": 0.08, "raster-saturation": 0.12 } }
         ],
         terrain: { source: "terrain", exaggeration: 1 },
         sky: {
@@ -447,7 +451,7 @@
           "fog-color": "#c9d9ea",
           "sky-horizon-blend": 0.6,
           "horizon-fog-blend": 0.7,
-          "fog-ground-blend": 0.75,
+          "fog-ground-blend": 0.6, // haze starts a little nearer, softening the coarser tiles towards the horizon
           "atmosphere-blend": 0.8
         }
       }

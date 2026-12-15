@@ -49,6 +49,10 @@
   const DETAIL = Object.assign({ lod: null, pixelRatio: 2, terrainMaxZoom: 15, photoTileSize: 192 }, window.HOSAC_VIEW_DETAIL || {});
   const SLOW_FRAME_MS = 55;       // slower than this on average (below ~18 frames a second): step the sharpness down
   const PIXEL_RATIO_STEPS = [2, 1.6, 1.3];
+  // High up, the nearest ground in view is miles away, so the extra-sharp photos only add downloads.
+  // Above HIGH_UP_FT the standard 256 px photos are used (about 40% fewer tiles, so the view fills in
+  // faster); back to the sharper set below LOW_DOWN_FT. The gap stops it flicking back and forth.
+  const HIGH_UP_FT = 16000, LOW_DOWN_FT = 13000;
 
   // Pitch is MapLibre's: 0 = straight down, 90 = level with the horizon.
   const VIEWS_AIR = {
@@ -87,6 +91,7 @@
   // Aircraft state
   let currentHex = null;
   let fix = null;           // { lat, lon, altM, onGround, gsMs, track, t } latest fix
+  let geoOffsetFt = null;   // GPS height minus pressure height for this aircraft (see readAc)
   let blendFrom = null;     // { lat, lon, altM, track, t } where the camera was when the fix arrived
   let lastTrackSample = null; // { track, t } for turn-rate
   let bankDeg = 0;
@@ -438,11 +443,14 @@
         version: 8,
         sources: {
           imagery: { type: "raster", tiles: [IMAGERY_TILES], tileSize: DETAIL.photoTileSize, maxzoom: 19, attribution: IMAGERY_CREDIT },
+          imageryHigh: { type: "raster", tiles: [IMAGERY_TILES], tileSize: 256, maxzoom: 19, attribution: IMAGERY_CREDIT },
           terrain: { type: "raster-dem", tiles: [demProtocolOk ? TERRAIN_TILES.replace("https://", "hzsea://") : TERRAIN_TILES], tileSize: 256, maxzoom: DETAIL.terrainMaxZoom, encoding: "terrarium", attribution: TERRAIN_CREDIT }
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#1e293b" } },
-          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 200, "raster-contrast": 0.08, "raster-saturation": 0.12 } }
+          { id: "imagery", type: "raster", source: "imagery", paint: { "raster-fade-duration": 200, "raster-contrast": 0.08, "raster-saturation": 0.12 } },
+          // A hidden layer's photos aren't downloaded, so only one set loads at a time.
+          { id: "imageryHigh", type: "raster", source: "imageryHigh", layout: { visibility: "none" }, paint: { "raster-fade-duration": 200, "raster-contrast": 0.08, "raster-saturation": 0.12 } }
         ],
         terrain: { source: "terrain", exaggeration: 1 },
         sky: {
@@ -488,8 +496,14 @@
       };
     }
     const onGround = ac.alt_baro === "ground";
-    let altFt = Number(ac.alt_geom);
-    if (!Number.isFinite(altFt)) altFt = Number(ac.alt_baro);
+    // The two feeds don't always both send GPS height (alt_geom). High up it can differ from pressure
+    // height by several hundred feet, so switching between them made the view bob up and down.
+    // Remember the difference when both arrive and use pressure height + that difference otherwise.
+    const geomFt = Number(ac.alt_geom), baroFt = Number(ac.alt_baro);
+    if (Number.isFinite(geomFt) && Number.isFinite(baroFt)) {
+      geoOffsetFt = geoOffsetFt == null ? geomFt - baroFt : geoOffsetFt * 0.7 + (geomFt - baroFt) * 0.3;
+    }
+    let altFt = Number.isFinite(baroFt) ? baroFt + (geoOffsetFt || 0) : geomFt;
     const gs = Number(ac.gs);
     const track = Number.isFinite(Number(ac.track)) ? Number(ac.track) : (Number.isFinite(Number(ac.true_heading)) ? Number(ac.true_heading) : null);
     const seen = Number(ac.seen_pos);
@@ -547,6 +561,17 @@
       try { map.setPixelRatio(pr); console.info(`aircraft view: running slowly (${Math.round(frameAvg)} ms a frame), sharpness ${pr}`); } catch (_) {}
     }
   }
+  let highDetail = false; // true: the standard (high-altitude) photo set is showing
+  function setDetailForAltitude(ft) {
+    if (!map || !Number.isFinite(ft)) return;
+    const want = highDetail ? ft > LOW_DOWN_FT : ft > HIGH_UP_FT;
+    if (want === highDetail) return;
+    highDetail = want;
+    try {
+      map.setLayoutProperty("imageryHigh", "visibility", want ? "visible" : "none");
+      map.setLayoutProperty("imagery", "visibility", want ? "none" : "visible");
+    } catch (_) {}
+  }
   let lastDimCheck = 0;
   let lastDraw = 0;
   const FRAME_MS = 1000 / 30; // 30 frames a second is smooth enough and halves the work for the tablet
@@ -563,6 +588,17 @@
     // Height: GPS height if known, else pressure height; never below the ground.
     const ground = map.queryTerrainElevation ? (map.queryTerrainElevation([cam.lon, cam.lat]) || 0) : 0;
     let alt = cam.altM == null ? ground + (fix && fix.onGround ? 3 : 300) : cam.altM;
+    if (fix && fix.onGround && !fix.vessel) {
+      // On the ground (often a rooftop helipad, which the terrain model doesn't have): look over the
+      // terrain close by instead of from inside a slope, which shows as a wall of stretched streaks.
+      let near = ground;
+      for (const b of [0, 90, 180, 270]) {
+        const q = movePoint(cam.lat, cam.lon, norm360((cam.track || 0) + b), 80);
+        near = Math.max(near, map.queryTerrainElevation([q.lon, q.lat]) || 0);
+      }
+      alt = Math.max(ground + 8, near + 4);
+    }
+    setDetailForAltitude(fix && !fix.vessel && !fix.onGround ? fix.altFt : 0);
     // Ships: eye height above the sea (0 m); never inside a quay or a mudbank.
     if (fix && fix.vessel) alt = Math.max(alt, ground + 1.5);
     else alt = Math.max(alt, ground + (fix && fix.onGround ? 3 : MIN_CLEARANCE_M));
@@ -705,7 +741,7 @@
     const hex = String((ac && (ac.hex || ac.r || ac.flight)) || "").trim().toLowerCase();
     if (hex !== currentHex) {
       currentHex = hex;
-      fix = null; blendFrom = null; lastTrackSample = null; bankDeg = 0; rotDeg = 0;
+      fix = null; blendFrom = null; lastTrackSample = null; bankDeg = 0; rotDeg = 0; geoOffsetFt = null;
       lookYaw = 0; lookPitch = 0;
     }
     update(ac, false);
@@ -732,6 +768,8 @@
     updateHud(f);
     // Same fix as before (the card is refreshed more often than new positions arrive).
     if (fix && f.lat === fix.lat && f.lon === fix.lon && f.altM === fix.altM && f.track === fix.track && f.course === fix.course) return;
+    // Older than the position already in use (the other feed was slower): it would pull the view back.
+    if (fix && !f.vessel && f.t < fix.t - 250) return;
     const now = performance.now();
     if (fix) {
       const cur = cameraState(now);
